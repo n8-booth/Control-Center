@@ -1,0 +1,29 @@
+{
+  "name": "control-centre",
+  "productName": "Control Centre",
+  "version": "0.1.0",
+  "description": "A bottom-edge control centre, taskbar and quick settings panel for Windows",
+  "author": "Control Centre",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --publish never"
+  },
+  "dependencies": { "systeminformation": "^5.23.0", "loudness": "^0.4.2" },
+  "devDependencies": { "electron": "^33.0.0", "electron-builder": "^25.0.0" },
+  "build": {
+    "appId": "local.controlcentre",
+    "productName": "Control Centre",
+    "files": ["main.js", "preload.js", "index.html", "bridge.js", "icon.png"],
+    "asarUnpack": ["node_modules/loudness/**"],
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "icon.png" },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "artifactName": "Control-Centre-Setup-${version}.exe"
+    }
+  }
+}
