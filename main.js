@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, globalShortcut, screen, shell, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { execFile, spawn } = require('child_process');
 const si = require('systeminformation');
 const loudness = require('loudness');
@@ -59,7 +60,7 @@ ipcMain.handle('stats', async () => {
       ramUsed: mem.active / 1e9, ramTotal: mem.total / 1e9,
       disk: (fs[0] || {}).use ?? 0,
       dl: ((net[0] || {}).rx_sec || 0) * 8 / 1e6, ul: ((net[0] || {}).tx_sec || 0) * 8 / 1e6,
-      hasBattery: !!bat.hasBattery, batt: bat.percent, charging: !!bat.isCharging
+      hasBattery: !!bat.hasBattery, batt: bat.percent, charging: !!bat.isCharging, ac: !!bat.acConnected
     };
   } catch { return { cpu: 0, ramUsed: 0, ramTotal: 1, disk: 0, dl: 0, ul: 0, hasBattery: false }; }
 });
@@ -104,8 +105,29 @@ ipcMain.handle('media', (e, k) => {
   return ps(`$s='[DllImport("user32.dll")]public static extern void keybd_event(byte b,byte s,uint f,int e);';Add-Type -MemberDefinition $s -Name K -Namespace W;[W.K]::keybd_event(${VK[k]},0,0,0);[W.K]::keybd_event(${VK[k]},0,2,0)`);
 });
 
+const iconCache = new Map();
 ipcMain.handle('apps', async () => {
-  const out = await ps(`Get-Process | Where-Object {$_.MainWindowTitle -and $_.ProcessName -notin 'electron','TextInputHost'} | Select-Object -First 12 Id,ProcessName | ConvertTo-Json -Compress`);
-  try { return [].concat(JSON.parse(out || '[]')).map(p => ({ pid: p.Id, name: p.ProcessName })); } catch { return []; }
+  const out = await ps(`Get-Process | Where-Object {$_.MainWindowTitle -and $_.Id -ne ${process.pid} -and $_.ProcessName -notin 'TextInputHost','ApplicationFrameHost','Control Centre','electron'} | Select-Object -First 14 Id,ProcessName,Path | ConvertTo-Json -Compress`);
+  let list = []; try { list = [].concat(JSON.parse(out || '[]')); } catch {}
+  const seen = new Set(), res = [];
+  for (const p of list) {
+    if (seen.has(p.ProcessName)) continue; seen.add(p.ProcessName);
+    let icon = null;
+    if (p.Path) {
+      if (!iconCache.has(p.Path)) { try { iconCache.set(p.Path, (await app.getFileIcon(p.Path, { size: 'large' })).toDataURL()); } catch { iconCache.set(p.Path, null); } }
+      icon = iconCache.get(p.Path);
+    }
+    res.push({ pid: p.Id, name: p.ProcessName, icon });
+  }
+  return res;
+});
+
+ipcMain.handle('nowplaying', async () => {
+  try {
+    const script = fs.readFileSync(path.join(__dirname, 'media.ps1'), 'utf8');
+    const enc = Buffer.from(script, 'utf16le').toString('base64');
+    const out = await new Promise(r => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { windowsHide: true, timeout: 8000 }, (e, o) => r(e ? '' : String(o))));
+    return JSON.parse(out.trim() || 'null');
+  } catch { return null; }
 });
 ipcMain.handle('focus', (e, pid) => ps(`Add-Type 'using System;using System.Runtime.InteropServices;public class F{[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);[DllImport("user32.dll")]public static extern bool ShowWindow(IntPtr h,int c);}';$h=(Get-Process -Id ${clamp(pid, 1, 99999999)}).MainWindowHandle;[F]::ShowWindow($h,9);[F]::SetForegroundWindow($h)`));

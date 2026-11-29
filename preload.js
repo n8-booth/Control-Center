@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('sys', {
   launch: n => ipcRenderer.invoke('launch', n),
   media: k => ipcRenderer.invoke('media', k),
   apps: () => ipcRenderer.invoke('apps'),
+  nowPlaying: () => ipcRenderer.invoke('nowplaying'),
   focusApp: p => ipcRenderer.invoke('focus', p),
   onToggle: f => ipcRenderer.on('toggle', () => f())
 });

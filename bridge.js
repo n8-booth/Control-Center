@@ -10,7 +10,7 @@
   const setIg = v => { if (v !== ig) { ig = v; sys.ignoreMouse(v); } };
   setIg(true);
   document.addEventListener('mousemove', e => setIg(!e.target.closest('#island,#dock,.pop,#toast')));
-  document.documentElement.addEventListener('mouseleave', () => { setIg(true); if (!S.lock) setTimeout(() => closeP(), 500); });
+  document.documentElement.addEventListener('mouseleave', () => { setIg(true); if (!S.lock) setTimeout(() => closeP(), 250); });
   sys.onToggle(() => document.body.classList.contains('open') ? closeP() : openP());
 
   // Volume and brightness: push page state to Windows.
@@ -72,7 +72,7 @@
         ['Memory', s.ramUsed.toFixed(1) + ' GB', s.ramUsed / s.ramTotal * 100, 'of ' + s.ramTotal.toFixed(0) + ' GB in use'],
         ['Disk', f(s.disk) + '%', f(s.disk), 'System drive'],
         ['Network', '\u2193 ' + f(s.dl) + ' Mbps', Math.min(100, s.dl), 'Upload ' + s.ul.toFixed(1) + ' Mbps']];
-      if (s.hasBattery) rows.push(['Battery', f(s.batt) + '%', f(s.batt), s.charging ? 'Charging' : 'On battery']);
+      if (s.hasBattery) rows.push(['Battery', f(s.batt) + '%', f(s.batt), s.charging ? 'Charging' : s.ac ? 'Plugged in' : 'On battery']);
       if (sg.children.length !== rows.length) sg.innerHTML = rows.map(card).join('');
       else rows.forEach((c, i) => { const e = sg.children[i]; e.querySelector('.big').textContent = c[1]; e.querySelector('i').style.width = c[2] + '%'; e.querySelector('small').textContent = c[3]; });
     };
@@ -85,7 +85,7 @@
   const pal = ['#ff8f5e', '#f2a93b', '#a9d3ff', '#c9e07a', '#9ee0c9', '#f4a6c0', '#b9a6f4'];
   async function pollApps() {
     const a = await sys.apps();
-    const run = a.slice(0, 8).map(x => [x.name, x.name[0].toUpperCase(), pal[x.pid % pal.length], x.pid]);
+    const run = a.slice(0, 8).map(x => [x.name, x.name[0].toUpperCase(), pal[x.pid % pal.length], x.pid, x.icon]);
     if (JSON.stringify(run) !== JSON.stringify(S.run)) {
       S.run = run; S.act = -1;
       if (S.tab === 'Controls' && document.body.classList.contains('open')) R.Controls($('#view'));
@@ -94,4 +94,30 @@
   setInterval(pollApps, 4000); pollApps();
   const _C = R.Controls;
   R.Controls = v => { _C(v); v.querySelectorAll('.ta').forEach((b, i) => b.addEventListener('click', () => S.run[i] && sys.focusApp(S.run[i][3]))); };
+
+  // Real now-playing info. With nothing playing, the hover popup shows time, date and weather.
+  async function pollMedia() {
+    const m = await sys.nowPlaying();
+    if (!m || !/Playing|Paused/.test(m.status)) { S.np = false; S.mt = 'Nothing playing'; S.ma = 'Play something to control it here'; S.play = 0; S.pos = 0; }
+    else { S.np = true; S.mt = m.title || 'Unknown title'; S.ma = m.artist || ''; S.play = m.status === 'Playing' ? 1 : 0; S.pos = Math.floor(m.pos || 0); S.dur = Math.max(1, Math.floor(m.dur || 0)); }
+    syncMini();
+    if (S.tab === 'Controls' && document.body.classList.contains('open')) {
+      const h = document.querySelector('.media h4'), p = document.querySelector('.media p'), pp = $('#pp'), mb = $('#mb');
+      if (h) h.textContent = S.mt; if (p) p.textContent = S.ma;
+      if (pp) pp.textContent = S.play ? '\u23f8' : '\u25b6';
+      if (mb) mb.style.width = Math.min(100, S.pos / S.dur * 100) + '%';
+    }
+  }
+  setInterval(pollMedia, 3000); pollMedia();
+  document.addEventListener('click', e => { if (e.target.closest('#pp,#mpp,#prev,#mprev,#next,#mnext')) setTimeout(pollMedia, 700); }, true);
+
+  // Close quickly when the mouse leaves the panel.
+  let farT = 0;
+  document.addEventListener('mousemove', e => {
+    if (S.lock || !document.body.classList.contains('open') || document.activeElement.tagName === 'INPUT') return;
+    const r = $('#island').getBoundingClientRect();
+    const dx = Math.max(r.left - e.clientX, 0, e.clientX - r.right), dy = Math.max(r.top - e.clientY, 0, e.clientY - r.bottom);
+    if (Math.hypot(dx, dy) > 40) { if (!farT) farT = setTimeout(() => { farT = 0; closeP(); }, 250); }
+    else { clearTimeout(farT); farT = 0; }
+  });
 })();
