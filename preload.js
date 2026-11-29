@@ -10,6 +10,17 @@ contextBridge.exposeInMainWorld('sys', {
   media: k => ipcRenderer.invoke('media', k),
   apps: () => ipcRenderer.invoke('apps'),
   nowPlaying: () => ipcRenderer.invoke('nowplaying'),
+  audioDevices: () => ipcRenderer.invoke('audio:devices'),
+  audioSessions: () => ipcRenderer.invoke('audio:sessions'),
+  setSession: (pid, v, m) => ipcRenderer.invoke('audio:setSession', pid, v, m),
+  setDefault: id => ipcRenderer.invoke('audio:setDefault', id),
+  micGet: () => ipcRenderer.invoke('mic:get'),
+  micSet: (v, m) => ipcRenderer.invoke('mic:set', v, m),
+  getBrightness: () => ipcRenderer.invoke('br:get'),
+  accGet: () => ipcRenderer.invoke('acc:get'),
+  accSet: (k, on) => ipcRenderer.invoke('acc:set', k, on),
+  searchApps: q => ipcRenderer.invoke('apps:search', q),
+  launchApp: id => ipcRenderer.invoke('apps:launch', id),
   focusApp: p => ipcRenderer.invoke('focus', p),
   onToggle: f => ipcRenderer.on('toggle', () => f())
 });

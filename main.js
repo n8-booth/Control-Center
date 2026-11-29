@@ -67,7 +67,6 @@ ipcMain.handle('stats', async () => {
 
 ipcMain.handle('vol:get', async () => { try { return { vol: await loudness.getVolume(), muted: await loudness.getMuted() }; } catch { return { vol: 50, muted: false }; } });
 ipcMain.handle('vol:set', async (e, v, m) => { try { await loudness.setVolume(clamp(v, 0, 100)); await loudness.setMuted(!!m); } catch {} });
-ipcMain.handle('br:set', (e, v) => ps(`(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods).WmiSetBrightness(1,${clamp(v, 0, 100)})`));
 
 const PW = {
   'Lock': ['rundll32.exe', ['user32.dll,LockWorkStation']],
@@ -131,3 +130,68 @@ ipcMain.handle('nowplaying', async () => {
   } catch { return null; }
 });
 ipcMain.handle('focus', (e, pid) => ps(`Add-Type 'using System;using System.Runtime.InteropServices;public class F{[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);[DllImport("user32.dll")]public static extern bool ShowWindow(IntPtr h,int c);}';$h=(Get-Process -Id ${clamp(pid, 1, 99999999)}).MainWindowHandle;[F]::ShowWindow($h,9);[F]::SetForegroundWindow($h)`));
+
+
+// ---- Resident PowerShell host: audio devices, per-app volume, microphone, brightness, accessibility ----
+function log(s) { try { fs.appendFileSync(path.join(app.getPath('userData'), 'host.log'), new Date().toISOString() + ' ' + s + '\n'); } catch {} }
+let host = null, hostBuf = '', nid = 0; const pend = new Map();
+function startHost() {
+  const f = path.join(app.getPath('temp'), 'cc-host.ps1');
+  fs.writeFileSync(f, fs.readFileSync(path.join(__dirname, 'host.ps1'), 'utf8'), 'utf8');
+  host = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', f], { windowsHide: true });
+  host.stdout.setEncoding('utf8');
+  host.stdout.on('data', d => {
+    hostBuf += d; let i;
+    while ((i = hostBuf.indexOf('\n')) >= 0) {
+      const line = hostBuf.slice(0, i).trim(); hostBuf = hostBuf.slice(i + 1); if (!line) continue;
+      try { const r = JSON.parse(line); const cb = pend.get(r.id); if (cb) { pend.delete(r.id); cb(r); } } catch { log('bad line: ' + line.slice(0, 200)); }
+    }
+  });
+  host.stderr.on('data', d => log('stderr: ' + d));
+  host.on('exit', () => { host = null; for (const cb of pend.values()) cb({ error: 'host exited' }); pend.clear(); });
+}
+const hostCall = (req, ms = 25000) => new Promise(res => {
+  try { if (!host) startHost(); } catch (e) { log('start failed: ' + e); return res({ error: 'start failed' }); }
+  const id = ++nid; pend.set(id, r => { if (r && r.error) log('op ' + req.op + ': ' + r.error); res(r); });
+  setTimeout(() => { if (pend.delete(id)) res({ error: 'timeout' }); }, ms);
+  try { host.stdin.write(JSON.stringify({ ...req, id }) + '\n'); } catch { pend.delete(id); res({ error: 'write failed' }); }
+});
+const unwrap = r => (r && !r.error) ? r.data : null;
+async function iconFor(p) {
+  if (!p) return null;
+  if (!iconCache.has(p)) { try { iconCache.set(p, (await app.getFileIcon(p, { size: 'large' })).toDataURL()); } catch { iconCache.set(p, null); } }
+  return iconCache.get(p);
+}
+ipcMain.handle('audio:devices', async () => unwrap(await hostCall({ op: 'devices' })));
+ipcMain.handle('audio:sessions', async () => { const rows = unwrap(await hostCall({ op: 'sessions' })) || []; for (const r of rows) r.icon = await iconFor(r.path); return rows; });
+ipcMain.handle('audio:setSession', (e, pid, vol, mute) => hostCall({ op: 'setSession', pid: +pid, vol: Math.max(0, Math.min(1, +vol / 100)), mute: mute ? 1 : 0 }));
+ipcMain.handle('audio:setDefault', (e, id) => hostCall({ op: 'setDefault', id: String(id) }));
+ipcMain.handle('mic:get', async () => unwrap(await hostCall({ op: 'micGet' })));
+ipcMain.handle('mic:set', (e, vol, mute) => hostCall({ op: 'micSet', vol: vol == null ? -1 : Math.max(0, Math.min(1, +vol / 100)), mute: mute == null ? -1 : (mute ? 1 : 0) }));
+ipcMain.handle('br:get', async () => unwrap(await hostCall({ op: 'brGet' })));
+ipcMain.handle('br:set', (e, v) => hostCall({ op: 'brSet', value: clamp(v, 0, 100) }));
+ipcMain.handle('acc:get', async () => unwrap(await hostCall({ op: 'accGet' })));
+ipcMain.handle('acc:set', (e, k, on) => hostCall({ op: 'accSet', key: String(k), on: !!on }));
+
+// ---- App search: every Start menu app, including Store apps ----
+let appIndex = [];
+async function loadAppIndex() {
+  const out = await ps('Get-StartApps | Sort-Object Name | Select-Object Name,AppID | ConvertTo-Json -Compress');
+  try { appIndex = [].concat(JSON.parse(out || '[]')).filter(a => a && a.Name && a.AppID).map(a => ({ name: a.Name, id: a.AppID })); } catch {}
+}
+app.whenReady().then(() => { loadAppIndex(); setInterval(loadAppIndex, 600000); });
+ipcMain.handle('apps:search', (e, q) => {
+  q = String(q || '').trim().toLowerCase();
+  if (!appIndex.length) return null;
+  const seen = new Set(), out = [];
+  const add = a => { if (!seen.has(a.name)) { seen.add(a.name); out.push({ name: a.name, id: a.id }); } };
+  if (!q) { appIndex.slice(0, 8).forEach(add); return out; }
+  appIndex.filter(a => a.name.toLowerCase().startsWith(q)).forEach(add);
+  appIndex.filter(a => a.name.toLowerCase().includes(q)).forEach(add);
+  return out.slice(0, 8);
+});
+ipcMain.handle('apps:launch', (e, id) => {
+  if (!appIndex.some(a => a.id === id)) return;
+  spawn('explorer.exe', ['shell:AppsFolder\\' + id], { detached: true, stdio: 'ignore' }).unref();
+});
+app.on('will-quit', () => { try { host && host.kill(); } catch {} });

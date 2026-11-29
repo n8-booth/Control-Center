@@ -20,7 +20,7 @@
   sys.stats().then(s => { S.laptop = s.hasBattery ? 1 : 0; });
   setInterval(() => {
     if (S.vol !== lv || S.mute !== lm) { lv = S.vol; lm = S.mute; sys.setVolume(lv, !!lm); }
-    if (S.br !== lb) { lb = S.br; sys.setBrightness(lb); }
+    if (S.br !== lb) { lb = S.br; sys.setBrightness(lb).then(r => { if (r && r.error && !window.__brWarned) { window.__brWarned = 1; toast('Brightness control is not supported on this display'); } }); }
   }, 200);
 
   // Media keys.
@@ -120,4 +120,95 @@
     if (Math.hypot(dx, dy) > 40) { if (!farT) farT = setTimeout(() => { farT = 0; closeP(); }, 250); }
     else { clearTimeout(farT); farT = 0; }
   });
+
+  sys.getBrightness().then(x => { if (x != null) { lb = S.br = x; } });
+
+  const escH = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  // Volume: master, per-app mixer, output devices and microphone, all real.
+  R.Volume = async v => {
+    v.innerHTML = '<div class="card"><b style="font-size:13px">Loading audio...</b></div>';
+    const [dv, ss, mc0] = await Promise.all([sys.audioDevices(), sys.audioSessions(), sys.micGet()]);
+    if (S.tab !== 'Volume') return;
+    const outs = (dv || []).filter(d => d.flow === 0), ins = (dv || []).filter(d => d.flow === 1), apps = ss || [], mc = mc0 || { vol: 0, mute: false };
+    const dev = (d, i, f) => `<button class="item" data-f="${f}" data-i="${i}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(d.name)}</span><small>${d.def ? 'Default' : ''}</small></button>`;
+    v.innerHTML = `<div class="stg"><div>
+      <div class="card"><div class="row"><b style="font-size:13px;flex:1">Master volume</b><button class="chip" id="mu"></button></div><div class="row" style="margin-top:10px"><button class="btn" id="dn" aria-label="Volume down">\u2212</button><div class="slider" id="ms" style="flex:1;margin:0"><i></i><span></span></div><button class="btn" id="up" aria-label="Volume up">+</button></div></div>
+      <span class="sec" style="margin:14px 0 8px">Apps</span><div class="card">${apps.length ? apps.map((a, i) => `<div class="mix" style="grid-template-columns:170px 1fr;opacity:${a.mute ? .5 : 1}" data-r="${i}"><span class="an" style="display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer">${a.icon ? `<img src="${a.icon}" width="18" height="18" alt="">` : ''}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(a.name)}</span></span><div class="slider" data-i="${i}"><i></i><span></span></div></div>`).join('') : '<small style="color:var(--dim)">No apps are using audio right now.</small>'}</div>
+    </div><div>
+      <span class="sec">Output device</span><div class="list">${outs.map((d, i) => dev(d, i, 'o')).join('') || '<small style="color:var(--dim)">No output devices found.</small>'}</div>
+      <span class="sec" style="margin-top:14px">Microphone</span><div class="list">${ins.map((d, i) => dev(d, i, 'i')).join('')}</div>
+      ${ins.length ? `<div class="row" style="margin-top:8px;gap:8px"><div class="slider" id="mic" style="flex:1;margin:0"><i></i><span></span></div><button class="chip" id="mmu"></button></div>` : '<small style="color:var(--dim)">No microphones found.</small>'}
+    </div></div>`;
+    const ms = $('#ms'), mu = $('#mu');
+    const setM = () => { mu.textContent = S.mute ? 'Unmute' : 'Mute'; mu.classList.toggle('act', !!S.mute); ms.style.opacity = S.mute ? .4 : 1; };
+    const bindM = () => slider(ms, () => S.vol, x => { S.vol = x; S.mute = 0; setM(); });
+    bindM(); setM();
+    mu.onclick = () => { S.mute ^= 1; setM(); };
+    $('#dn').onclick = () => { S.vol = Math.max(0, S.vol - 5); S.mute = 0; bindM(); setM(); };
+    $('#up').onclick = () => { S.vol = Math.min(100, S.vol + 5); S.mute = 0; bindM(); setM(); };
+    const tm = {};
+    v.querySelectorAll('.mix .slider').forEach(s => { const a = apps[s.dataset.i]; slider(s, () => a.vol, x => { a.vol = x; clearTimeout(tm[a.pid]); tm[a.pid] = setTimeout(() => sys.setSession(a.pid, a.vol, a.mute), 120); }); });
+    v.querySelectorAll('.mix .an').forEach(n => n.onclick = () => { const row = n.closest('.mix'), a = apps[row.dataset.r]; a.mute = a.mute ? 0 : 1; row.style.opacity = a.mute ? .5 : 1; sys.setSession(a.pid, a.vol, a.mute); });
+    v.querySelectorAll('.item[data-f]').forEach(b => b.onclick = async () => { const d = (b.dataset.f === 'o' ? outs : ins)[b.dataset.i]; await sys.setDefault(d.id); toast(d.name); R.Volume(v); });
+    if (ins.length) {
+      const mm = $('#mmu'); let t;
+      const setMic = () => { mm.textContent = mc.mute ? 'Unmute' : 'Mute'; mm.classList.toggle('act', !!mc.mute); };
+      slider($('#mic'), () => mc.vol, x => { mc.vol = x; mc.mute = 0; setMic(); clearTimeout(t); t = setTimeout(() => sys.micSet(x, 0), 120); });
+      setMic();
+      mm.onclick = () => { mc.mute = mc.mute ? 0 : 1; setMic(); sys.micSet(null, mc.mute); };
+    }
+    SZ.Volume = [0, Math.min(580, 60 + Math.max(210 + 34 * Math.max(1, apps.length), 190 + 36 * (outs.length + ins.length)))];
+    size();
+  };
+
+  // Accessibility: Narrator, Magnifier, On-screen keyboard and Live captions are started or stopped for real;
+  // High contrast, Sticky keys and Mono audio change the Windows setting.
+  R.Access = async v => {
+    const L = [['Narrator', 'narrator'], ['Magnifier', 'magnifier'], ['On-screen keyboard', 'osk'], ['High contrast', 'contrast'], ['Live captions', 'captions'], ['Sticky keys', 'sticky'], ['Mono audio', 'mono'], ['Text size', 'text']];
+    v.innerHTML = hdr('Accessibility', 'Stats', 'Stats') + '<small style="color:var(--dim)">Reading your settings...</small>';
+    wireBack(v);
+    const st = (await sys.accGet()) || {};
+    if (S.tab !== 'Access') return;
+    v.innerHTML = hdr('Accessibility', 'Stats', 'Stats') + `<div class="grid g4">${L.map(([n, k]) => `<button class="tile ${st[k] ? 'on' : ''}" data-k="${k}"><span class="ic">Aa</span><span><b>${n}</b><small>${k === 'text' ? 'Opens settings' : st[k] ? 'On' : 'Off'}</small></span></button>`).join('')}</div>`;
+    wireBack(v);
+    v.querySelectorAll('.tile[data-k]').forEach(b => b.onclick = async () => {
+      const k = b.dataset.k, n = b.querySelector('b').textContent;
+      if (k === 'text') return sys.launch('settings:easeofaccess-display');
+      const on = !st[k]; st[k] = on;
+      b.classList.toggle('on', on); b.querySelector('small').textContent = on ? 'On' : 'Off';
+      const r = await sys.accSet(k, on);
+      if (r && r.error) { st[k] = !on; b.classList.toggle('on', !on); b.querySelector('small').textContent = !on ? 'On' : 'Off'; toast('Could not change ' + n); }
+    });
+  };
+
+  // Search: every installed app (including Store apps), Windows settings pages and the web.
+  const SET = [['Display', 'display'], ['Sound', 'sound'], ['Bluetooth and devices', 'bluetooth'], ['Wi-Fi', 'network-wifi'], ['Network and internet', 'network'], ['Power and sleep', 'powersleep'], ['Battery', 'batterysaver'], ['Night light', 'nightlight'], ['Windows Update', 'windowsupdate'], ['Personalization', 'personalization'], ['Installed apps', 'appsfeatures'], ['Default apps', 'defaultapps'], ['Accessibility', 'easeofaccess'], ['Privacy', 'privacy'], ['Storage', 'storagesense'], ['Date and time', 'dateandtime'], ['Taskbar', 'taskbar'], ['Mouse', 'mousetouchpad'], ['Keyboard', 'typing'], ['Notifications', 'notifications']];
+  const CMD = ['Task Manager', 'Device Manager'];
+  R.Search = v => {
+    v.innerHTML = '<input id="q" placeholder="Search apps, settings and the web" autocomplete="off"><div id="res" class="list" style="margin-top:10px"></div>';
+    const qi = $('#q'), res = $('#res'); qi.value = S.q; let list = [], seq = 0;
+    const go = it => {
+      if (it.k === 'App') sys.launchApp(it.id);
+      else if (it.k === 'Setting') sys.launch('settings:' + it.id);
+      else if (it.k === 'Cmd') sys.launch(it.n);
+      else window.open('https://www.google.com/search?q=' + encodeURIComponent(S.q.trim()), '_blank');
+      if (!S.lock) closeP();
+    };
+    const draw = async () => {
+      const q = S.q.trim(), my = ++seq, ql = q.toLowerCase();
+      const apps = await sys.searchApps(q); if (my !== seq) return;
+      list = (apps || []).map(a => ({ k: 'App', n: a.name, id: a.id }));
+      if (ql) {
+        SET.filter(s => s[0].toLowerCase().includes(ql)).forEach(s => list.push({ k: 'Setting', n: s[0], id: s[1] }));
+        CMD.filter(c => c.toLowerCase().includes(ql)).forEach(c => list.push({ k: 'Cmd', n: c }));
+        list.push({ k: 'Web', n: 'Search the web for \u201c' + q + '\u201d' });
+      }
+      res.innerHTML = (apps === null ? '<p style="color:var(--dim);font-size:12px;margin-bottom:8px">Indexing your apps...</p>' : '') + (ql ? '' : '<span class="sec">Apps</span>') + list.map((c, i) => `<button class="item" data-i="${i}"><span>${escH(c.n)}</span><small>${c.k === 'Cmd' ? 'App' : c.k}</small></button>`).join('');
+      res.querySelectorAll('.item').forEach(b => b.onclick = () => go(list[b.dataset.i]));
+    };
+    qi.oninput = () => { S.q = qi.value; draw(); };
+    qi.onkeydown = e => { if (e.key === 'Enter' && list[0]) go(list[0]); };
+    draw(); setTimeout(() => { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }, 0);
+  };
 })();
