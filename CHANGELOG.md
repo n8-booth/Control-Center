@@ -2,6 +2,16 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.3.5
+
+### Fixed
+- Controls taskbar only lists apps that really have a visible window open. Background helpers and apps hidden in the tray (for example Razer, Steam or Discord when closed to the tray) no longer show up. Icons keep a steady order.
+- Night light now uses Windows' screen color effect (the same mechanism as the Magnifier) instead of the old gamma method that many displays ignore. It applies to all screens, and is cleared when you turn it off or quit.
+- Per-app volume is now reliable: sliders control the whole app (all of its audio sessions, such as every Chrome tab or Discord and Spotify helper process) by app, instead of a single process that could be the wrong one.
+
+### Added
+- Search shows your recently used apps as soon as it opens, including apps you launched outside Control Centre (read from Windows' own launch history), plus anything you open from here. Pinned apps stay on top.
+
 ## 0.3.4
 
 ### Fixed

@@ -123,8 +123,8 @@
     $('#dn').onclick = () => { S.vol = Math.max(0, S.vol - 5); S.mute = 0; bindM(); setM(); };
     $('#up').onclick = () => { S.vol = Math.min(100, S.vol + 5); S.mute = 0; bindM(); setM(); };
     const tm = {};
-    v.querySelectorAll('.vapp .slider').forEach(s => { const a = apps[s.dataset.i], row = s.closest('.vapp'); slider(s, () => a.vol, x => { a.vol = x; row.querySelector('.vp').textContent = x + '%'; clearTimeout(tm[a.pid]); tm[a.pid] = setTimeout(() => sys.setSession(a.pid, a.vol, a.mute), 120); }); });
-    v.querySelectorAll('.vapp .an').forEach(n => n.onclick = () => { const row = n.closest('.vapp'), a = apps[row.dataset.r]; a.mute = a.mute ? 0 : 1; row.style.opacity = a.mute ? .5 : 1; sys.setSession(a.pid, a.vol, a.mute); });
+    v.querySelectorAll('.vapp .slider').forEach(s => { const a = apps[s.dataset.i], row = s.closest('.vapp'); slider(s, () => a.vol, x => { a.vol = x; row.querySelector('.vp').textContent = x + '%'; clearTimeout(tm[a.key]); tm[a.key] = setTimeout(() => sys.setSession(a.key, a.vol, a.mute ? 1 : 0), 100); }); });
+    v.querySelectorAll('.vapp .an').forEach(n => n.onclick = () => { const row = n.closest('.vapp'), a = apps[row.dataset.r]; a.mute = a.mute ? 0 : 1; row.style.opacity = a.mute ? .5 : 1; sys.setSession(a.key, a.vol, a.mute ? 1 : 0); });
     v.querySelectorAll('.item[data-f]').forEach(bt => bt.onclick = async () => { const d = (bt.dataset.f === 'o' ? outs : ins)[bt.dataset.i]; await sys.setDefault(d.id); toast(d.name); R.Volume(v); });
     if (ins.length) {
       const mm = $('#mmu'); let t;

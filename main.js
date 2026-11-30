@@ -166,7 +166,7 @@ async function iconFor(p) {
 }
 ipcMain.handle('audio:devices', async () => unwrap(await hostCall({ op: 'devices' })));
 ipcMain.handle('audio:sessions', async () => { const rows = unwrap(await hostCall({ op: 'sessions' })) || []; for (const r of rows) r.icon = await iconFor(r.path); return rows; });
-ipcMain.handle('audio:setSession', (e, pid, vol, mute) => hostCall({ op: 'setSession', pid: +pid, vol: Math.max(0, Math.min(1, +vol / 100)), mute: mute ? 1 : 0 }));
+ipcMain.handle('audio:setSession', (e, key, vol, mute) => hostCall({ op: 'setSession', key: String(key), vol: Math.max(0, Math.min(1, +vol / 100)), mute: mute ? 1 : 0 }));
 ipcMain.handle('audio:setDefault', (e, id) => hostCall({ op: 'setDefault', id: String(id) }));
 ipcMain.handle('mic:get', async () => unwrap(await hostCall({ op: 'micGet' })));
 ipcMain.handle('mic:set', (e, vol, mute) => hostCall({ op: 'micSet', vol: vol == null ? -1 : Math.max(0, Math.min(1, +vol / 100)), mute: mute == null ? -1 : (mute ? 1 : 0) }));
@@ -204,6 +204,10 @@ async function loadAppIndex() {
   const r0 = await hostCall({ op: 'startapps' }); const out = r0 && !r0.error ? JSON.stringify(r0.data || []) : '[]';
   const old = new Map(appIndex.map(a => [a.id, a.icon]));
   try { appIndex = [].concat(JSON.parse(out || '[]')).filter(a => a && a.Name && a.AppID).map(a => ({ name: a.Name, id: a.AppID, icon: old.get(a.AppID) || null })); } catch {}
+  for (const a of appIndex) {
+    const lnk = lnkMap.get(a.name.toLowerCase());
+    if (lnk && !a.exe) { try { a.exe = path.basename(expandEnv(shell.readShortcutLink(lnk).target)).toLowerCase(); } catch {} }
+  }
   warmIcons();
 }
 app.whenReady().then(() => { setTimeout(loadAppIndex, 5000); setInterval(loadAppIndex, 1800000); });
@@ -219,7 +223,7 @@ ipcMain.handle('apps:search', (e, q) => {
 });
 ipcMain.handle('apps:launch', (e, id) => {
   if (!appIndex.some(a => a.id === id)) return;
-  lstate.recents = [id, ...lstate.recents.filter(x => x !== id)].slice(0, 12); saveState();
+  lstate.recents = [id, ...lstate.recents.filter(x => x !== id)].slice(0, 12); lstate.rt = { ...(lstate.rt || {}), [id]: Date.now() }; saveState();
   spawn('explorer.exe', ['shell:AppsFolder\\' + id], { detached: true, stdio: 'ignore' }).unref();
 });
 app.on('will-quit', () => { try { host && host.kill(); } catch {} });
@@ -231,7 +235,30 @@ let lstate = { pins: [], recents: [] };
 try { lstate = { ...lstate, ...JSON.parse(fs.readFileSync(stateFile(), 'utf8')) }; } catch {}
 const saveState = () => { try { fs.writeFileSync(stateFile(), JSON.stringify(lstate)); } catch {} };
 const resolveApps = ids => ids.map(id => appIndex.find(a => a.id === id)).filter(Boolean).map(a => ({ id: a.id, name: a.name, icon: a.icon }));
-ipcMain.handle('apps:state', () => ({ pins: resolveApps(lstate.pins), recents: resolveApps(lstate.recents) }));
+let sysRecent = { t: 0, list: [] };
+async function refreshRecent() {
+  const r = await hostCall({ op: 'recent' }, 6000);
+  if (r && !r.error && r.data) sysRecent = { t: Date.now(), list: [].concat(r.data) };
+}
+function recentIds() {
+  const score = new Map();
+  lstate.recents.forEach((id, i) => score.set(id, (lstate.rt && lstate.rt[id]) || (1 - i)));
+  for (const x of sysRecent.list) {
+    let id = null;
+    const n = String(x.n || '');
+    if (n.includes('!')) { const a = appIndex.find(a => a.id.toLowerCase() === n.toLowerCase()); if (a) id = a.id; }
+    else {
+      const exe = n.split(/[\\/]/).pop().toLowerCase();
+      if (/\.exe$/.test(exe)) { const a = appIndex.find(a => a.exe === exe); if (a) id = a.id; }
+    }
+    if (id && !(score.has(id) && score.get(id) >= x.t)) score.set(id, x.t);
+  }
+  return [...score.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]).slice(0, 12);
+}
+ipcMain.handle('apps:state', async () => {
+  if (!sysRecent.t) await refreshRecent(); else if (Date.now() - sysRecent.t > 30000) refreshRecent();
+  return { pins: resolveApps(lstate.pins), recents: resolveApps(recentIds()) };
+});
 ipcMain.handle('apps:pin', (e, id, on) => { lstate.pins = lstate.pins.filter(x => x !== id); if (on) lstate.pins.push(id); saveState(); });
 
 // ---- Per-process usage for the Stats hover cards ----

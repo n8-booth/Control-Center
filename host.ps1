@@ -140,6 +140,41 @@ public static class AudioHelper {
     }
     return sb.ToString();
   }
+  static string KeyOf(IAudioSessionControl2 c) {
+    try {
+      if (c.IsSystemSoundsSession() == 0) return "*system*";
+      uint pid; c.GetProcessId(out pid);
+      return System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+    } catch { return ""; }
+  }
+  public static string SessionsGrouped() {
+    IAudioSessionEnumerator e = Sess(); int n; e.GetCount(out n);
+    System.Collections.Generic.Dictionary<string, string> seen = new System.Collections.Generic.Dictionary<string, string>();
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < n; i++) {
+      IAudioSessionControl2 c; e.GetSession(i, out c);
+      int st; c.GetState(out st); if (st == 2) continue;
+      string key = KeyOf(c); if (key == "" || seen.ContainsKey(key)) continue;
+      seen[key] = "1";
+      uint pid; c.GetProcessId(out pid);
+      ISimpleAudioVolume sv = (ISimpleAudioVolume)c; float vol; bool mute;
+      sv.GetMasterVolume(out vol); sv.GetMute(out mute);
+      sb.Append(key).Append('\t').Append(pid).Append('\t').Append((int)Math.Round(vol * 100)).Append('\t').Append(mute ? 1 : 0).Append('\n');
+    }
+    return sb.ToString();
+  }
+  public static int SetKey(string key, float vol, int mute) {
+    IAudioSessionEnumerator e = Sess(); int n; e.GetCount(out n); int hit = 0;
+    for (int i = 0; i < n; i++) {
+      IAudioSessionControl2 c; e.GetSession(i, out c);
+      if (KeyOf(c) != key) continue;
+      ISimpleAudioVolume sv = (ISimpleAudioVolume)c; Guid g = Guid.Empty;
+      if (vol >= 0) sv.SetMasterVolume(vol, ref g);
+      if (mute >= 0) sv.SetMute(mute == 1, ref g);
+      hit++;
+    }
+    return hit;
+  }
   public static void SetSession(uint target, float vol, int mute) {
     IAudioSessionEnumerator e = Sess(); int n; e.GetCount(out n);
     for (int i = 0; i < n; i++) {
@@ -263,6 +298,41 @@ public static class Spi {
     if (a1) AttachThreadInput(me, fg, false);
     return GetForegroundWindow() == h;
   }
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  public static string ListWins() {
+    System.Text.StringBuilder sb = new System.Text.StringBuilder();
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h)) return true;
+      if (GetWindow(h, 4) != IntPtr.Zero) return true;
+      int ex = GetWindowLong(h, -20);
+      if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return true;
+      if (GetWindowTextLength(h) == 0) return true;
+      int cl = 0; DwmGetWindowAttribute(h, 14, out cl, 4); if (cl != 0) return true;
+      RECT r; GetWindowRect(h, out r);
+      if (!IsIconic(h) && ((r.R - r.L) < 50 || (r.B - r.T) < 50)) return true;
+      uint pid; GetWindowThreadProcessId(h, out pid);
+      sb.Append(pid).Append('\n');
+      return true;
+    }, IntPtr.Zero);
+    return sb.ToString();
+  }
+  [DllImport("Magnification.dll")] static extern bool MagInitialize();
+  [DllImport("Magnification.dll")] static extern bool MagUninitialize();
+  [DllImport("Magnification.dll")] static extern bool MagSetFullscreenColorEffect(IntPtr effect);
+  static bool magOn = false;
+  public static bool Night(bool on, float r, float g, float b) {
+    try {
+      if (!on) { if (magOn) { float[] id = new float[25]; for (int i = 0; i < 5; i++) id[i * 6] = 1f; Mag(id); MagUninitialize(); magOn = false; } return true; }
+      if (!magOn) { if (!MagInitialize()) return false; magOn = true; }
+      float[] m = new float[25]; m[0] = r; m[6] = g; m[12] = b; m[18] = 1f; m[24] = 1f;
+      return Mag(m);
+    } catch { return false; }
+  }
+  static bool Mag(float[] m) {
+    IntPtr p = Marshal.AllocHGlobal(100);
+    try { Marshal.Copy(m, 0, p, 25); return MagSetFullscreenColorEffect(p); } finally { Marshal.FreeHGlobal(p); }
+  }
   public static bool Contrast() { return (GetFlags(0x42, Marshal.SizeOf(typeof(HC))) & 1) != 0; }
   public static void SetContrast(bool on) { SetFlags(0x43, Marshal.SizeOf(typeof(HC)), on ? 3u : 2u); }
   public static bool Sticky() { return (GetFlags(0x3A, 8) & 1) != 0; }
@@ -274,14 +344,17 @@ $audioErr = $null; $spiErr = $null
 try { Add-Type -TypeDefinition $audioSrc -Language CSharp } catch { $audioErr = $_.Exception.Message }
 try { Add-Type -TypeDefinition $spiSrc -Language CSharp } catch { $spiErr = $_.Exception.Message }
 
+$script:pinfo = @{}
 function ProcInfo($procId) {
   try {
     $p = Get-Process -Id $procId -ErrorAction Stop
+    if ($script:pinfo.ContainsKey($p.ProcessName)) { return $script:pinfo[$p.ProcessName] }
     $path = $null; $desc = $null
     try { $path = $p.Path } catch { }
     try { $desc = $p.MainModule.FileVersionInfo.FileDescription } catch { }
     if ([string]::IsNullOrWhiteSpace($desc)) { $desc = $p.ProcessName }
-    return @{ name = $desc; path = $path }
+    $script:pinfo[$p.ProcessName] = @{ name = $desc; path = $path }
+    return $script:pinfo[$p.ProcessName]
   } catch { return @{ name = "PID $procId"; path = $null } }
 }
 function Running($n) { return [bool](Get-Process -Name $n -ErrorAction SilentlyContinue) }
@@ -334,17 +407,15 @@ function Handle($r) {
     }
     'sessions' {
       if ($audioErr) { return @{ error = ('audio: ' + $audioErr) } }
-      $rows = @(); $seen = @{}
-      foreach ($line in [AudioHelper]::Sessions().Split("`n", [StringSplitOptions]::RemoveEmptyEntries)) {
-        $f = $line.Split("`t"); $procId = [int]$f[0]; $isSys = ($f[1] -eq '1')
-        if ($seen.ContainsKey($procId)) { continue }
-        $seen[$procId] = $true
-        if ($isSys) { $name = 'System sounds'; $path = $null } else { $i = ProcInfo $procId; $name = $i.name; $path = $i.path }
-        $rows += @{ pid = $procId; name = $name; path = $path; vol = [int]$f[2]; mute = ($f[3] -eq '1'); sys = $isSys }
+      $rows = @()
+      foreach ($line in [AudioHelper]::SessionsGrouped().Split("`n", [StringSplitOptions]::RemoveEmptyEntries)) {
+        $f = $line.Split("`t"); $isSys = ($f[0] -eq '*system*')
+        if ($isSys) { $name = 'System sounds'; $path = $null } else { $i = ProcInfo ([int]$f[1]); $name = $i.name; $path = $i.path }
+        $rows += @{ key = $f[0]; pid = [int]$f[1]; name = $name; path = $path; vol = [int]$f[2]; mute = ($f[3] -eq '1'); sys = $isSys }
       }
       return @{ data = $rows }
     }
-    'setSession' { [AudioHelper]::SetSession([uint32]$r.pid, [single]$r.vol, [int]$r.mute); return @{ ok = $true } }
+    'setSession' { if ($audioErr) { return @{ error = $audioErr } }; $n = [AudioHelper]::SetKey([string]$r.key, [single]$r.vol, [int]$r.mute); return @{ ok = ($n -gt 0); count = $n } }
     'setDefault' { [AudioHelper]::SetDefault([string]$r.id); return @{ ok = $true } }
     'micGet' { $f = [AudioHelper]::MicGet().Split("`t"); return @{ data = @{ vol = [int]$f[0]; mute = ($f[1] -eq '1') } } }
     'micSet' { [AudioHelper]::MicSet([single]$r.vol, [int]$r.mute); return @{ ok = $true } }
@@ -417,9 +488,43 @@ function Handle($r) {
     'mediaKey' { if ($spiErr) { return @{ error = $spiErr } }; [Spi]::Key([byte]$r.key); return @{ ok = $true } }
     'focus' { if ($spiErr) { return @{ error = $spiErr } }; $h = [Spi]::FindWin([uint32]$r.pid); if ($h -eq [IntPtr]::Zero) { $q = Get-Process -Id ([int]$r.pid) -ErrorAction Stop; $h = $q.MainWindowHandle }; $ok = [Spi]::Focus($h); return @{ ok = $ok } }
     'wins' {
-      $self = [int]$r.self
-      $l = @(Get-Process | Where-Object { $_.MainWindowTitle -and $_.Id -ne $self -and $_.ProcessName -notin 'TextInputHost','ApplicationFrameHost','Control Centre','electron' } | Select-Object -First 14 | ForEach-Object { $pp = $null; try { $pp = $_.Path } catch { }; @{ id = $_.Id; name = $_.ProcessName; path = $pp } })
+      if ($spiErr) { return @{ error = $spiErr } }
+      $self = [int]$r.self; $seen = @{}; $l = @()
+      foreach ($line in [Spi]::ListWins().Split("`n", [StringSplitOptions]::RemoveEmptyEntries)) {
+        $wp = [int]$line; if ($wp -eq $self -or $seen.ContainsKey($wp)) { continue }
+        $seen[$wp] = $true
+        try {
+          $q = Get-Process -Id $wp -ErrorAction Stop
+          if ($q.ProcessName -in 'TextInputHost','ApplicationFrameHost','Control Centre','electron','SearchHost','StartMenuExperienceHost','ShellExperienceHost','LockApp') { continue }
+          $pp = $null; try { $pp = $q.Path } catch { }
+          $st = 0; try { $st = $q.StartTime.Ticks } catch { }
+          $l += @{ id = $wp; name = $q.ProcessName; path = $pp; st = $st }
+        } catch { }
+      }
+      $l = @($l | Sort-Object { $_.st } | Select-Object -First 14)
       return @{ data = $l }
+    }
+    'recent' {
+      $out = @()
+      try {
+        $root = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist'
+        foreach ($g in @(Get-ChildItem $root -ErrorAction Stop)) {
+          $ck = $g.OpenSubKey('Count'); if (-not $ck) { continue }
+          foreach ($n in $ck.GetValueNames()) {
+            $b = $ck.GetValue($n); if ($b -isnot [byte[]] -or $b.Length -lt 68) { continue }
+            $ft = [BitConverter]::ToInt64($b, 60); if ($ft -le 0) { continue }
+            $dec = New-Object System.Text.StringBuilder
+            foreach ($ch in $n.ToCharArray()) {
+              if ($ch -ge 'a' -and $ch -le 'z') { [void]$dec.Append([char](((([int]$ch - 97) + 13) % 26) + 97)) }
+              elseif ($ch -ge 'A' -and $ch -le 'Z') { [void]$dec.Append([char](((([int]$ch - 65) + 13) % 26) + 65)) }
+              else { [void]$dec.Append($ch) }
+            }
+            $out += @{ n = $dec.ToString(); t = [Math]::Round($ft / 10000 - 11644473600000) }
+          }
+        }
+      } catch { }
+      $out = @($out | Sort-Object { $_.t } -Descending | Select-Object -First 60)
+      return @{ data = $out }
     }
     'startapps' { $a = @(Get-StartApps | Sort-Object Name | ForEach-Object { @{ Name = $_.Name; AppID = $_.AppID } }); return @{ data = $a } }
     'media' {
@@ -511,7 +616,12 @@ function Handle($r) {
         'wifi' { SetRadio 'WiFi' $on }
         'bt' { SetRadio 'Bluetooth' $on }
         'dark' { $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'; foreach ($n in 'AppsUseLightTheme','SystemUsesLightTheme') { Set-ItemProperty -Path $k -Name $n -Value ([int](-not $on)) -Type DWord } }
-        'night' { if ($spiErr) { return @{ error = $spiErr } }; if ($on) { [void][Spi]::Warm(1.0, 0.86, 0.64) } else { [void][Spi]::Warm(1.0, 1.0, 1.0) } }
+        'night' {
+          if ($spiErr) { return @{ error = $spiErr } }
+          if ($on) { $ok = [Spi]::Night($true, 1.0, 0.82, 0.58); if (-not $ok) { $ok = [Spi]::Warm(1.0, 0.82, 0.58) } }
+          else { $ok = [Spi]::Night($false, 1.0, 1.0, 1.0); [void][Spi]::Warm(1.0, 1.0, 1.0) }
+          if (-not $ok) { return @{ error = 'Night light could not be applied' } }
+        }
         default { return @{ error = 'unknown tile' } }
       }
       return @{ ok = $true }
