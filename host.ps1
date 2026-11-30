@@ -219,7 +219,50 @@ public static class Spi {
     IntPtr dc = GetDC(IntPtr.Zero); bool ok = SetDeviceGammaRamp(dc, ramp); ReleaseDC(IntPtr.Zero, dc); return ok;
   }
   public static void Key(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); }
-  public static void Focus(IntPtr h) { ShowWindow(h, 9); SetForegroundWindow(h); }
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool f);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool alt);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  delegate bool EnumProc(IntPtr h, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+  public static IntPtr FindWin(uint pid) {
+    IntPtr best = IntPtr.Zero; long ba = -1;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (p != pid || !IsWindowVisible(h)) return true;
+      int ex = GetWindowLong(h, -20);
+      if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return true;
+      if (GetWindowTextLength(h) == 0) return true;
+      RECT r; GetWindowRect(h, out r);
+      long a = (long)(r.R - r.L) * (r.B - r.T);
+      if (a > ba) { ba = a; best = h; }
+      return true;
+    }, IntPtr.Zero);
+    return best;
+  }
+  public static bool Focus(IntPtr h) {
+    if (h == IntPtr.Zero) return false;
+    if (IsIconic(h)) ShowWindow(h, 9);
+    uint dummy; uint me = GetCurrentThreadId();
+    uint fg = GetWindowThreadProcessId(GetForegroundWindow(), out dummy);
+    uint tg = GetWindowThreadProcessId(h, out dummy);
+    bool a1 = fg != 0 && fg != me && AttachThreadInput(me, fg, true);
+    bool a2 = tg != 0 && tg != me && tg != fg && AttachThreadInput(me, tg, true);
+    BringWindowToTop(h);
+    SetForegroundWindow(h);
+    if (GetForegroundWindow() != h) SwitchToThisWindow(h, true);
+    if (a2) AttachThreadInput(me, tg, false);
+    if (a1) AttachThreadInput(me, fg, false);
+    return GetForegroundWindow() == h;
+  }
   public static bool Contrast() { return (GetFlags(0x42, Marshal.SizeOf(typeof(HC))) & 1) != 0; }
   public static void SetContrast(bool on) { SetFlags(0x43, Marshal.SizeOf(typeof(HC)), on ? 3u : 2u); }
   public static bool Sticky() { return (GetFlags(0x3A, 8) & 1) != 0; }
@@ -372,7 +415,7 @@ function Handle($r) {
     'volGet' { $f = [AudioHelper]::VolGet().Split("`t"); return @{ data = @{ vol = [int]$f[0]; mute = ($f[1] -eq '1') } } }
     'volSet' { [AudioHelper]::VolSet([single]$r.vol, [int]$r.mute); return @{ ok = $true } }
     'mediaKey' { if ($spiErr) { return @{ error = $spiErr } }; [Spi]::Key([byte]$r.key); return @{ ok = $true } }
-    'focus' { if ($spiErr) { return @{ error = $spiErr } }; $q = Get-Process -Id ([int]$r.pid) -ErrorAction Stop; [Spi]::Focus($q.MainWindowHandle); return @{ ok = $true } }
+    'focus' { if ($spiErr) { return @{ error = $spiErr } }; $h = [Spi]::FindWin([uint32]$r.pid); if ($h -eq [IntPtr]::Zero) { $q = Get-Process -Id ([int]$r.pid) -ErrorAction Stop; $h = $q.MainWindowHandle }; $ok = [Spi]::Focus($h); return @{ ok = $ok } }
     'wins' {
       $self = [int]$r.self
       $l = @(Get-Process | Where-Object { $_.MainWindowTitle -and $_.Id -ne $self -and $_.ProcessName -notin 'TextInputHost','ApplicationFrameHost','Control Centre','electron' } | Select-Object -First 14 | ForEach-Object { $pp = $null; try { $pp = $_.Path } catch { }; @{ id = $_.Id; name = $_.ProcessName; path = $pp } })

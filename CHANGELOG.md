@@ -1,0 +1,115 @@
+# Changelog
+
+All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
+
+## 0.3.4
+
+### Fixed
+- Taskbar focus again: windows no longer flash orange instead of coming forward, and the app picks the app's real main window (not a hidden or tool window) and never moves or resizes it.
+
+## 0.3.3
+
+### Fixed
+- Clicking an app on the Controls taskbar now just brings its window to the front. Before, it forced every window to restore, which resized and moved maximized windows. It now only restores a window if it was minimized, and keeps its size and position.
+
+## 0.3.2
+
+### Added
+- The collapsed tab now shows the time and a short date (for example `3:07 PM 11/29`) before anything is open. It fades out when you hover. On the left and right edges the text runs sideways.
+- Album art: the hover popup and the media card on Controls show the cover or thumbnail of what is playing (Spotify, YouTube in a browser, and other players that share artwork with Windows). Falls back to a colored placeholder when no artwork is provided.
+
+### Changed
+- The notification dot on the tab moved to the left end so it does not cover the time.
+- The clock now updates once a minute, right on the minute, instead of on a timer.
+
+## 0.3.1
+
+### Added
+- Panel position: choose Top, Bottom, Left or Right, plus alignment along that edge, from the pen icon (Themes). The tab, panel, animations and overlay window all move together, and the choice is remembered.
+- Opening by scroll follows the edge: scroll up at the bottom, down at the top, either way on the sides.
+
+### Changed
+- Volume tab: every app is now its own card with a full-width, taller slider, two to a row. Master and microphone sliders are taller too.
+- Themes view is now two columns. The wallpaper picker is hidden in the installed app (your real wallpaper shows); Reset theme stays.
+
+### Fixed
+- Today: hovering "This week" now shows the full month grid and expands far enough to show six-row months.
+- Slider percentage labels were hard to read on the colored fill.
+
+## 0.3.0
+
+### Added
+- Controls tiles are real: Wi-Fi and Bluetooth switch the actual radios (Wi-Fi tile shows your network name), Dark mode changes the Windows light/dark setting, Audio mutes and unmutes and shows your default speaker, and Night light warms the screen (our own implementation; resets when turned off or when you quit).
+- The Tray tab is back as a placeholder until Control Centre becomes the Windows shell.
+- Stats paints instantly: the layout and last known values appear right away, then update.
+
+### Changed
+- Much lower resource use: one resident PowerShell helper replaces many short-lived processes (volume, brightness, media, running apps, app search, network, battery, GPU).
+- Removed the `systeminformation` and `loudness` dependencies. CPU, memory and drives are read directly.
+- Volume and brightness sync, running-app checks and the progress clock only run while the panel is open. Media state is checked every 20 seconds when closed and on hover. Clipboard is checked once a second and does not re-decode large images.
+- Notifications are checked every 2 minutes, weather every 15 minutes, app index every 30 minutes.
+
+### Removed
+- `media.ps1` (merged into the resident helper).
+
+### Notes
+- CPU temperature often shows "n/a" because Windows hides it from regular apps.
+
+## 0.2.0
+
+### Added
+- Stats: a Drives card listing every drive with how full it is and free space.
+- Stats: hover any card to see what is using it (top apps for CPU and memory, adapter details for GPU and network, health and cycles for battery).
+- Today: each panel expands over its neighbors on hover with more detail (full date and time zone, weather details, month calendar, written forecast).
+- Today: notifications can be cleared individually and show where they came from. Sources are real: Windows Update needing a restart, low battery, and nearly full drives.
+- Shelf: large squares with previews. Shows what you copy (text, images, copied files), recent downloads, and files you drop on it. Drag files and images out into other apps. Copied history stays in memory only and skips password managers.
+- Search and Apps are now one tab: pinned apps, recent apps, and search, all with real app icons. Pin from the hover pin icon or right-click.
+- Real weather: location from your IP (ipwho.is) and forecast from Open-Meteo.
+
+### Changed
+- Previous, play, pause and next are clean icons instead of emoji.
+- Everything starts empty on first launch: no sample to-dos, notifications, shelf items, running apps, player, weather or Wi-Fi name.
+
+### Removed
+- The Apps tab (merged into Search) and, temporarily, the Tray tab.
+
+## 0.1.2
+
+### Added
+- Volume: real per-app volume sliders, output devices listed by their Windows names (click to make default), and a microphone section with volume and mute.
+- Accessibility: Narrator, Magnifier, On-screen keyboard and Live captions start and stop for real. High contrast, Sticky keys and Mono audio change the Windows setting. Text size opens Windows settings.
+- Search: every installed app (including Store apps), Windows settings pages, Task Manager, Device Manager, and the web.
+- A resident PowerShell helper (`host.ps1`). If something misbehaves, the log is at `%APPDATA%\Control Centre\host.log`.
+
+### Fixed
+- Brightness did nothing because of a wrong command. It now works on laptop screens (not external monitors).
+
+## 0.1.1
+
+### Added
+- Controls taskbar shows the real icons of your open apps.
+- Real now-playing info from Windows media controls. When nothing is playing, the hover popup shows time, date and weather instead.
+
+### Changed
+- The panel closes faster once the mouse leaves it (about 40 pixels, quarter of a second).
+- Stats tab is taller so its content fits without scrolling.
+
+### Fixed
+- Battery showed "On battery" when plugged in. It now shows "Plugged in" or "Charging".
+- Removed scroll bars throughout the panel.
+
+## 0.1.0
+
+First desktop version.
+
+### Added
+- Windows overlay built with Electron: transparent, always-on-top, bottom-center, with click-through so your desktop stays usable.
+- Tray icon with Toggle, Start with Windows, and Quit. Ctrl+Alt+Space toggles the panel.
+- Panel with Search, Controls, Volume, Today, Stats, Shelf, Apps and Tray tabs, a notch that opens it, pen (Themes) and lock buttons, clock, and a Power button.
+- Real actions: volume and mute, media keys, live CPU/GPU/memory/disk/network/battery stats, running apps (click to focus), Task Manager and quick actions, Windows settings pages, Cast and Project, and Lock/Sleep/Hibernate/Sign out/Shut down/Restart.
+- Automatic laptop detection.
+- Installer build via electron-builder and a GitHub Actions workflow that builds the setup `.exe` and attaches it to a release.
+
+### Known issues
+- Brightness did not work in this version (fixed in 0.1.2).
+- Unsigned installer: Windows SmartScreen shows a warning ("More info", then "Run anyway").
