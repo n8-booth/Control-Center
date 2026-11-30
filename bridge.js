@@ -4,6 +4,7 @@
   const st = document.createElement('style');
   st.textContent = 'html,body{background:transparent!important}#wall,#night,#dim{display:none!important}';
   document.head.appendChild(st);
+  document.documentElement.classList.add('native');
 
   // Click-through: only the panel, dock, popups and toasts catch the mouse.
   let ig = null;
@@ -98,20 +99,21 @@
 
   const escH = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  // Volume: master, per-app mixer, output devices and microphone, all real.
+  // Volume: master, big per-app sliders, output devices and microphone, all real.
   R.Volume = async v => {
     v.innerHTML = '<div class="card"><b style="font-size:13px">Loading audio...</b></div>';
     const [dv, ss, mc0] = await Promise.all([sys.audioDevices(), sys.audioSessions(), sys.micGet()]);
     if (S.tab !== 'Volume') return;
     const outs = (dv || []).filter(d => d.flow === 0), ins = (dv || []).filter(d => d.flow === 1), apps = ss || [], mc = mc0 || { vol: 0, mute: false };
     const dev = (d, i, f) => `<button class="item" data-f="${f}" data-i="${i}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(d.name)}</span><small>${d.def ? 'Default' : ''}</small></button>`;
+    const appCard = (a, i) => `<div class="card vapp" data-r="${i}" style="opacity:${a.mute ? .5 : 1}"><div class="row" style="justify-content:space-between;gap:8px"><span class="an" style="display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer" title="Click to mute"> ${a.icon ? `<img src="${a.icon}" width="20" height="20" alt="">` : ''}<b style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(a.name)}</b></span><b class="vp">${a.vol}%</b></div><div class="slider big" data-i="${i}"><i></i><span></span></div></div>`;
     v.innerHTML = `<div class="stg"><div>
-      <div class="card"><div class="row"><b style="font-size:13px;flex:1">Master volume</b><button class="chip" id="mu"></button></div><div class="row" style="margin-top:10px"><button class="btn" id="dn" aria-label="Volume down">\u2212</button><div class="slider" id="ms" style="flex:1;margin:0"><i></i><span></span></div><button class="btn" id="up" aria-label="Volume up">+</button></div></div>
-      <span class="sec" style="margin:14px 0 8px">Apps</span><div class="card">${apps.length ? apps.map((a, i) => `<div class="mix" style="grid-template-columns:170px 1fr;opacity:${a.mute ? .5 : 1}" data-r="${i}"><span class="an" style="display:flex;align-items:center;gap:8px;min-width:0;cursor:pointer">${a.icon ? `<img src="${a.icon}" width="18" height="18" alt="">` : ''}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(a.name)}</span></span><div class="slider" data-i="${i}"><i></i><span></span></div></div>`).join('') : '<small style="color:var(--dim)">No apps are using audio right now.</small>'}</div>
+      <div class="card"><div class="row"><b style="font-size:13px;flex:1">Master volume</b><button class="chip" id="mu"></button></div><div class="row" style="margin-top:10px"><button class="btn" id="dn" aria-label="Volume down">\u2212</button><div class="slider big" id="ms" style="flex:1;margin:0"><i></i><span></span></div><button class="btn" id="up" aria-label="Volume up">+</button></div></div>
+      <span class="sec" style="margin:14px 0 8px">Apps</span>${apps.length ? `<div class="vgrid">${apps.map(appCard).join('')}</div>` : '<div class="card"><small style="color:var(--dim)">No apps are using audio right now.</small></div>'}
     </div><div>
       <span class="sec">Output device</span><div class="list">${outs.map((d, i) => dev(d, i, 'o')).join('') || '<small style="color:var(--dim)">No output devices found.</small>'}</div>
       <span class="sec" style="margin-top:14px">Microphone</span><div class="list">${ins.map((d, i) => dev(d, i, 'i')).join('')}</div>
-      ${ins.length ? `<div class="row" style="margin-top:8px;gap:8px"><div class="slider" id="mic" style="flex:1;margin:0"><i></i><span></span></div><button class="chip" id="mmu"></button></div>` : '<small style="color:var(--dim)">No microphones found.</small>'}
+      ${ins.length ? `<div class="row" style="margin-top:8px;gap:8px"><div class="slider big" id="mic" style="flex:1;margin:0"><i></i><span></span></div><button class="chip" id="mmu"></button></div>` : '<small style="color:var(--dim)">No microphones found.</small>'}
     </div></div>`;
     const ms = $('#ms'), mu = $('#mu');
     const setM = () => { mu.textContent = S.mute ? 'Unmute' : 'Mute'; mu.classList.toggle('act', !!S.mute); ms.style.opacity = S.mute ? .4 : 1; };
@@ -121,9 +123,9 @@
     $('#dn').onclick = () => { S.vol = Math.max(0, S.vol - 5); S.mute = 0; bindM(); setM(); };
     $('#up').onclick = () => { S.vol = Math.min(100, S.vol + 5); S.mute = 0; bindM(); setM(); };
     const tm = {};
-    v.querySelectorAll('.mix .slider').forEach(s => { const a = apps[s.dataset.i]; slider(s, () => a.vol, x => { a.vol = x; clearTimeout(tm[a.pid]); tm[a.pid] = setTimeout(() => sys.setSession(a.pid, a.vol, a.mute), 120); }); });
-    v.querySelectorAll('.mix .an').forEach(n => n.onclick = () => { const row = n.closest('.mix'), a = apps[row.dataset.r]; a.mute = a.mute ? 0 : 1; row.style.opacity = a.mute ? .5 : 1; sys.setSession(a.pid, a.vol, a.mute); });
-    v.querySelectorAll('.item[data-f]').forEach(b => b.onclick = async () => { const d = (b.dataset.f === 'o' ? outs : ins)[b.dataset.i]; await sys.setDefault(d.id); toast(d.name); R.Volume(v); });
+    v.querySelectorAll('.vapp .slider').forEach(s => { const a = apps[s.dataset.i], row = s.closest('.vapp'); slider(s, () => a.vol, x => { a.vol = x; row.querySelector('.vp').textContent = x + '%'; clearTimeout(tm[a.pid]); tm[a.pid] = setTimeout(() => sys.setSession(a.pid, a.vol, a.mute), 120); }); });
+    v.querySelectorAll('.vapp .an').forEach(n => n.onclick = () => { const row = n.closest('.vapp'), a = apps[row.dataset.r]; a.mute = a.mute ? 0 : 1; row.style.opacity = a.mute ? .5 : 1; sys.setSession(a.pid, a.vol, a.mute); });
+    v.querySelectorAll('.item[data-f]').forEach(bt => bt.onclick = async () => { const d = (bt.dataset.f === 'o' ? outs : ins)[bt.dataset.i]; await sys.setDefault(d.id); toast(d.name); R.Volume(v); });
     if (ins.length) {
       const mm = $('#mmu'); let t;
       const setMic = () => { mm.textContent = mc.mute ? 'Unmute' : 'Mute'; mm.classList.toggle('act', !!mc.mute); };
@@ -131,7 +133,7 @@
       setMic();
       mm.onclick = () => { mc.mute = mc.mute ? 0 : 1; setMic(); sys.micSet(null, mc.mute); };
     }
-    SZ.Volume = [0, Math.min(580, 60 + Math.max(210 + 34 * Math.max(1, apps.length), 190 + 36 * (outs.length + ins.length)))];
+    SZ.Volume = [0, Math.min(580, 60 + Math.max(170 + Math.ceil(Math.max(1, apps.length) / 2) * 92, 160 + 38 * (outs.length + ins.length)))];
     size();
   };
 

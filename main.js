@@ -14,10 +14,20 @@ const ps = cmd => new Promise(res => execFile('powershell.exe',
   ['-NoProfile', '-NonInteractive', '-Command', cmd],
   { windowsHide: true, maxBuffer: 1 << 20 }, (e, out) => res(e ? '' : String(out))));
 
+let pos = { edge: 'bottom', al: 'center' };
 function place() {
-  const d = screen.getPrimaryDisplay().bounds; // full screen, so the panel sits flush on the bottom edge
-  win.setBounds({ x: Math.round(d.x + (d.width - W) / 2), y: d.y + d.height - H, width: W, height: H });
+  const d = screen.getPrimaryDisplay().bounds, w = Math.min(W, d.width), h = Math.min(H, d.height);
+  const hx = pos.al === 'start' ? d.x : pos.al === 'end' ? d.x + d.width - w : d.x + (d.width - w) / 2;
+  const vy = pos.al === 'start' ? d.y : pos.al === 'end' ? d.y + d.height - h : d.y + (d.height - h) / 2;
+  let x = hx, y = vy;
+  if (pos.edge === 'bottom') y = d.y + d.height - h; else if (pos.edge === 'top') y = d.y;
+  else if (pos.edge === 'left') x = d.x; else x = d.x + d.width - w;
+  win.setBounds({ x: Math.round(x), y: Math.round(y), width: w, height: h });
 }
+ipcMain.on('pos', (e, edge, al) => {
+  if (!['top', 'bottom', 'left', 'right'].includes(edge) || !['start', 'center', 'end'].includes(al)) return;
+  pos = { edge, al }; if (win) place();
+});
 
 app.whenReady().then(() => {
   win = new BrowserWindow({
