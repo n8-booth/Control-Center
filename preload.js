@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('sys', {
   ignoreMouse: v => ipcRenderer.send('ignore', !!v),
   stats: () => ipcRenderer.invoke('stats'),
@@ -21,6 +21,20 @@ contextBridge.exposeInMainWorld('sys', {
   accSet: (k, on) => ipcRenderer.invoke('acc:set', k, on),
   searchApps: q => ipcRenderer.invoke('apps:search', q),
   launchApp: id => ipcRenderer.invoke('apps:launch', id),
+  appsState: () => ipcRenderer.invoke('apps:state'),
+  appsPin: (id, on) => ipcRenderer.invoke('apps:pin', id, on),
+  weather: () => ipcRenderer.invoke('weather'),
+  statsTop: () => ipcRenderer.invoke('stats:top'),
+  rebootPending: () => ipcRenderer.invoke('sys:reboot'),
+  pathFor: f => webUtils.getPathForFile(f),
+  shelfList: () => ipcRenderer.invoke('shelf:list'),
+  shelfUse: (src, id) => ipcRenderer.invoke('shelf:use', src, id),
+  shelfRemove: (src, id) => ipcRenderer.invoke('shelf:remove', src, id),
+  clipClear: () => ipcRenderer.invoke('clip:clear'),
+  heldAdd: paths => ipcRenderer.invoke('held:add', paths),
+  heldAddText: t => ipcRenderer.invoke('held:addText', t),
+  startDrag: (src, id) => ipcRenderer.send('drag:start', src, id),
+  onShelf: f => ipcRenderer.on('shelf:update', () => f()),
   focusApp: p => ipcRenderer.invoke('focus', p),
   onToggle: f => ipcRenderer.on('toggle', () => f())
 });

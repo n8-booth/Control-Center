@@ -282,6 +282,33 @@ function Handle($r) {
       }
       return @{ ok = $true }
     }
+    'procs' {
+      $g = @(Get-Process | Group-Object ProcessName | ForEach-Object { @{ name = $_.Name; cpu = [double](($_.Group | Measure-Object CPU -Sum).Sum); ws = [double](($_.Group | Measure-Object WorkingSet64 -Sum).Sum) } })
+      return @{ data = $g; cores = [Environment]::ProcessorCount }
+    }
+    'rebootPending' {
+      $x = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+      return @{ data = [bool]$x }
+    }
+    'uwpIcon' {
+      try {
+        if (-not $script:pk) { $script:pk = @{}; Get-AppxPackage | ForEach-Object { $script:pk[$_.PackageFamilyName] = $_.InstallLocation } }
+        $parts = ([string]$r.id).Split('!'); $loc = $script:pk[$parts[0]]
+        if (-not $loc) { return @{ data = $null } }
+        $mf = [xml](Get-Content -LiteralPath (Join-Path $loc 'AppxManifest.xml') -Raw)
+        $a = @($mf.Package.Applications.Application) | Where-Object { $_.Id -eq $parts[1] } | Select-Object -First 1
+        $rel = $a.VisualElements.Square44x44Logo
+        if (-not $rel) { return @{ data = $null } }
+        $base = Join-Path $loc $rel
+        $dir = Split-Path $base; $stem = [IO.Path]::GetFileNameWithoutExtension($base)
+        $c = @(Get-ChildItem -LiteralPath $dir -Filter ($stem + '*.png') -ErrorAction Stop | Where-Object { $_.Name -notmatch 'contrast|altform-lightunplated' })
+        $pick = $c | Where-Object { $_.Name -match 'targetsize-48' -and $_.Name -notmatch 'altform' } | Select-Object -First 1
+        if (-not $pick) { $pick = $c | Where-Object { $_.Name -match 'scale-200' } | Select-Object -First 1 }
+        if (-not $pick) { $pick = $c | Select-Object -First 1 }
+        if (-not $pick) { return @{ data = $null } }
+        return @{ data = ('data:image/png;base64,' + [Convert]::ToBase64String([IO.File]::ReadAllBytes($pick.FullName))) }
+      } catch { return @{ data = $null } }
+    }
     default { return @{ error = 'unknown op' } }
   }
 }

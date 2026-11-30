@@ -56,31 +56,6 @@
     v.querySelectorAll('.g4 .tile[data-i]').forEach(b => { const n = b.querySelector('b').textContent; if (MS[n]) b.onclick = () => sys.launch('settings:' + MS[n]); });
   };
 
-  // Real stats.
-  const _St = R.Stats;
-  R.Stats = v => {
-    _St(v);
-    clearInterval(R.Stats.t);
-    const T = n => n == null ? 'n/a' : S.f ? Math.round(n * 1.8 + 32) + '\u00b0F' : Math.round(n) + '\u00b0C';
-    const f = x => x == null ? 0 : Math.round(x);
-    const card = c => `<div class="card"><div class="row" style="justify-content:space-between"><b style="font-size:13px">${c[0]}</b><span class="big">${c[1]}</span></div><div class="bar"><i style="width:${c[2]}%"></i></div><small>${c[3]}</small></div>`;
-    const tick = async () => {
-      const sg = $('#sg'); if (S.tab !== 'Stats' || !sg) return;
-      const s = await sys.stats();
-      const rows = [['CPU', f(s.cpu) + '%', f(s.cpu), T(s.cpuT)],
-        ['GPU', s.gpu == null ? 'n/a' : f(s.gpu) + '%', f(s.gpu), T(s.gpuT)],
-        ['Memory', s.ramUsed.toFixed(1) + ' GB', s.ramUsed / s.ramTotal * 100, 'of ' + s.ramTotal.toFixed(0) + ' GB in use'],
-        ['Disk', f(s.disk) + '%', f(s.disk), 'System drive'],
-        ['Network', '\u2193 ' + f(s.dl) + ' Mbps', Math.min(100, s.dl), 'Upload ' + s.ul.toFixed(1) + ' Mbps']];
-      if (s.hasBattery) rows.push(['Battery', f(s.batt) + '%', f(s.batt), s.charging ? 'Charging' : s.ac ? 'Plugged in' : 'On battery']);
-      if (sg.children.length !== rows.length) sg.innerHTML = rows.map(card).join('');
-      else rows.forEach((c, i) => { const e = sg.children[i]; e.querySelector('.big').textContent = c[1]; e.querySelector('i').style.width = c[2] + '%'; e.querySelector('small').textContent = c[3]; });
-    };
-    tick(); R.Stats.t = setInterval(tick, 1500);
-    $('#un').onclick = () => { S.f ^= 1; $('#un').textContent = S.f ? '\u00b0F' : '\u00b0C'; tick(); };
-    $('#tm').onclick = () => sys.launch('Task Manager');
-  };
-
   // Running apps on the Controls taskbar.
   const pal = ['#ff8f5e', '#f2a93b', '#a9d3ff', '#c9e07a', '#9ee0c9', '#f4a6c0', '#b9a6f4'];
   async function pollApps() {
@@ -104,7 +79,7 @@
     if (S.tab === 'Controls' && document.body.classList.contains('open')) {
       const h = document.querySelector('.media h4'), p = document.querySelector('.media p'), pp = $('#pp'), mb = $('#mb');
       if (h) h.textContent = S.mt; if (p) p.textContent = S.ma;
-      if (pp) pp.textContent = S.play ? '\u23f8' : '\u25b6';
+      if (pp) pp.innerHTML = S.play ? IC.pause : IC.play;
       if (mb) mb.style.width = Math.min(100, S.pos / S.dur * 100) + '%';
     }
   }
@@ -182,33 +157,154 @@
     });
   };
 
-  // Search: every installed app (including Store apps), Windows settings pages and the web.
+  // ---- Notifications generated from real conditions ----
+  const dis = window.__dis = new Set();
+  function setNote(id, src, text, on) {
+    const i = S.notes.findIndex(n => n.id === id);
+    if (on) { if (i < 0 && !dis.has(id)) S.notes.unshift({ id, src, text, time: Date.now() }); else if (i >= 0) S.notes[i].text = text; }
+    else { dis.delete(id); if (i >= 0) S.notes.splice(i, 1); }
+  }
+  async function checkNotes() {
+    const before = JSON.stringify(S.notes.map(n => n.id + n.text));
+    const [s, rb] = await Promise.all([sys.stats(), sys.rebootPending()]);
+    setNote('upd', 'Windows Update', 'Restart required to finish installing updates', !!rb); S.upd = rb ? 1 : 0;
+    setNote('bat', 'Battery', 'Battery is at ' + Math.round(s.batt || 0) + '%. Plug in soon.', !!s.hasBattery && !s.ac && !s.charging && s.batt <= 20);
+    (s.drives || []).filter(d => d.size > 0).forEach(d => setNote('drv' + d.mount, 'Storage', 'Drive ' + d.mount + ' is ' + Math.round(d.use) + '% full', d.use >= 90));
+    if (before !== JSON.stringify(S.notes.map(n => n.id + n.text))) {
+      syncMini();
+      document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('has', b.dataset.t === 'Today' && S.notes.length > 0));
+      if (S.tab === 'Today' && document.body.classList.contains('open')) R.Today($('#view'));
+    }
+  }
+  checkNotes(); setInterval(checkNotes, 60000);
+
+  // ---- Real weather ----
+  async function loadWeather() {
+    const w = await sys.weather(); if (!w) return;
+    Object.assign(WX, { place: w.place, now: w.now, cond: w.cond, days: w.days });
+    syncMini();
+    if (S.tab === 'Today' && document.body.classList.contains('open')) R.Today($('#view'));
+  }
+  loadWeather(); setInterval(loadWeather, 900000);
+
+  // ---- Stats: real numbers; hover a card to see what is using it ----
+  const _St = R.Stats;
+  R.Stats = v => {
+    _St(v);
+    clearInterval(R.Stats.t);
+    const sg = $('#sg'); sg.innerHTML = ''; sg.dataset.sig = '';
+    const T = n => n == null ? 'n/a' : S.f ? Math.round(n * 1.8 + 32) + '\u00b0F' : Math.round(n) + '\u00b0C';
+    const f = x => x == null || isNaN(x) ? 0 : Math.round(x);
+    const gb = x => (x / 1e9 >= 100 ? (x / 1e9).toFixed(0) : (x / 1e9).toFixed(1)) + ' GB';
+    let top = { cpu: [], mem: [] };
+    const tl = (a, fmt) => a.length ? a.map(x => `<div class="tp"><span>${escH(x.name)}</span><b>${fmt(x)}</b></div>`).join('') : '<small>Measuring...</small>';
+    const cards = s => {
+      const a = [
+        ['cpu', 'CPU', f(s.cpu) + '%', f(s.cpu), T(s.cpuT), '<small>Using the most CPU</small>' + tl(top.cpu, x => x.pct.toFixed(1) + '%'), 'xd'],
+        ['gpu', 'GPU', s.gpu == null ? 'n/a' : f(s.gpu) + '%', f(s.gpu), escH(s.gpuName || 'Graphics'), `<small>${escH(s.gpuName || 'Graphics adapter')}</small><small>Video memory: ${s.vramTotal ? Math.round(s.vramUsed || 0) + ' of ' + Math.round(s.vramTotal) + ' MB' : 'n/a'}</small><small>Temperature: ${T(s.gpuT)}</small>`, 'xd'],
+        ['mem', 'Memory', s.ramUsed.toFixed(1) + ' GB', s.ramUsed / s.ramTotal * 100, 'of ' + s.ramTotal.toFixed(0) + ' GB in use', '<small>Using the most memory</small>' + tl(top.mem, x => x.mb >= 1024 ? (x.mb / 1024).toFixed(1) + ' GB' : Math.round(x.mb) + ' MB'), 'xd'],
+        ['net', 'Network', '\u2193 ' + f(s.dl) + ' Mbps', Math.min(100, s.dl), 'Upload ' + s.ul.toFixed(1) + ' Mbps', `<small>${escH(s.iface || 'Network adapter')}</small><small>Down ${s.dl.toFixed(1)} Mbps, up ${s.ul.toFixed(1)} Mbps</small>`, 'xd']];
+      if (s.hasBattery) a.push(['bat', 'Battery', f(s.batt) + '%', f(s.batt), s.charging ? 'Charging' : s.ac ? 'Plugged in' : 'On battery', `<small>${s.timeLeft > 0 ? Math.floor(s.timeLeft / 60) + ' h ' + (s.timeLeft % 60) + ' min left' : 'Time left unknown'}</small><small>Health ${s.health != null ? Math.round(s.health) + '%' : 'n/a'}, charge cycles ${s.cycles ?? 'n/a'}</small>`, 'xu wide']);
+      return a;
+    };
+    const mk = c => `<div class="cell ${c[6]}" data-k="${c[0]}"><div class="card"><div class="row" style="justify-content:space-between"><b style="font-size:13px">${c[1]}</b><span class="big">${c[2]}</span></div><div class="bar"><i style="width:${c[3]}%"></i></div><small class="sub">${c[4]}</small><div class="more">${c[5]}</div></div></div>`;
+    const drvRows = ds => ds.map(d => `<div class="drv"><b>${escH(d.mount)}</b><div class="bar"><i style="width:${f(d.use)}%"></i></div><small>${f(d.use)}% full, ${gb(d.size - d.used)} free of ${gb(d.size)}</small></div>`).join('');
+    const drvMore = ds => ds.map(d => `<small>${escH(d.mount)} ${escH(d.fsType || '')}, ${gb(d.used)} used</small>`).join('');
+    const drvCell = ds => `<div class="cell xu wide tall" data-k="drv"><div class="card"><div class="row" style="justify-content:space-between"><b style="font-size:13px">Drives</b><small>${ds.length} drive${ds.length === 1 ? '' : 's'}</small></div><div class="drvs"></div><div class="more drmore"></div></div></div>`;
+    const tick = async () => {
+      if (S.tab !== 'Stats' || !$('#sg')) return;
+      const s = await sys.stats(); if (S.tab !== 'Stats') return;
+      const a = cards(s), ds = (s.drives || []).filter(d => d.size > 0), sig = a.map(c => c[0]).join() + (ds.length ? ',drv' : '');
+      if (sg.dataset.sig !== sig) { sg.innerHTML = a.map(mk).join('') + (ds.length ? drvCell(ds) : ''); sg.dataset.sig = sig; }
+      else a.forEach(c => { const e = sg.querySelector(`[data-k="${c[0]}"]`); e.querySelector('.big').textContent = c[2]; e.querySelector('i').style.width = Math.min(100, c[3]) + '%'; e.querySelector('.sub').textContent = c[4].replace(/&amp;/g, '&'); e.querySelector('.more').innerHTML = c[5]; });
+      if (ds.length) { sg.querySelector('.drvs').innerHTML = drvRows(ds); sg.querySelector('.drmore').innerHTML = drvMore(ds); }
+      SZ.Stats = [780, s.hasBattery ? 540 : 450]; size();
+    };
+    const topPoll = async () => { if (S.tab === 'Stats') { const t = await sys.statsTop(); if (t) top = t; } };
+    let n = 0; tick(); topPoll();
+    R.Stats.t = setInterval(() => { tick(); if (++n % 2 === 0) topPoll(); }, 1500);
+    $('#un').onclick = () => { S.f ^= 1; $('#un').textContent = S.f ? '\u00b0F' : '\u00b0C'; tick(); };
+    $('#tm').onclick = () => sys.launch('Task Manager');
+  };
+
+  // ---- Shelf: copied items, downloads and held files as squares you can drag out ----
+  let shelfDraw = null, dragging = false;
+  const refreshShelf = () => { if (shelfDraw && S.tab === 'Shelf' && !dragging && document.body.classList.contains('open')) shelfDraw(); };
+  sys.onShelf(refreshShelf); setInterval(refreshShelf, 5000);
+  document.addEventListener('dragend', () => { dragging = false; });
+  const KL = { clip: 'Copied', dl: 'Download', held: 'Held' };
+  ingest = function (dt) {
+    const files = [...(dt.files || [])].map(f => sys.pathFor(f)).filter(Boolean);
+    const t = dt.getData ? dt.getData('text/plain') : '';
+    if (files.length) { sys.heldAdd(files); return true; }
+    if (t && t.trim()) { sys.heldAddText(t.trim()); return true; }
+    return false;
+  };
+  R.Shelf = v => {
+    const draw = async () => {
+      const data = await sys.shelfList(); if (S.tab !== 'Shelf') return;
+      const F = S.sf || 'all', top = v.scrollTop, items = data.filter(x => F === 'all' || x.src === F);
+      const body = x => x.kind === 'text' ? `<div class="st">${escH(x.text || x.title)}</div>` : (x.thumb || x.icon) ? `<img src="${x.thumb || x.icon}" class="${x.thumb ? 'cover' : 'ico'}" alt="">` : `<div class="st">${escH(x.title)}</div>`;
+      v.innerHTML = `<div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:12px">${[['all', 'All'], ['clip', 'Copied'], ['dl', 'Downloads'], ['held', 'Held']].map(([k, l]) => `<button class="chip ${F === k ? 'act' : ''}" data-f="${k}">${l}</button>`).join('')}<button class="chip" id="clr" style="margin-left:auto">Clear copied</button></div><div class="shg"><div class="sq dz" id="dz"><b>Drop files here</b><small>or click to browse</small></div>${items.map((x, i) => `<div class="sq" draggable="true" data-i="${i}">${body(x)}<div class="sl"><b>${escH(x.title)}</b><small>${KL[x.src]}${x.sub ? ', ' + escH(x.sub) : ''}</small></div>${x.src !== 'dl' ? `<i class="rm" data-r="${i}" role="button" aria-label="Remove" title="Remove">\u00d7</i>` : ''}</div>`).join('')}</div><input type="file" id="sf" multiple hidden>`;
+      v.scrollTop = top;
+      v.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { S.sf = b.dataset.f; draw(); });
+      $('#clr').onclick = async () => { await sys.clipClear(); toast('Cleared copied items'); };
+      v.querySelectorAll('.sq[data-i]').forEach(el => {
+        const x = items[el.dataset.i];
+        el.addEventListener('dragstart', e => { dragging = true; if (x.kind === 'text') e.dataTransfer.setData('text/plain', x.text || x.title); else { e.preventDefault(); dragging = false; sys.startDrag(x.src, x.id); } });
+        el.onclick = () => { sys.shelfUse(x.src, x.id); toast(x.kind === 'file' ? 'Opening ' + x.title : 'Copied'); };
+      });
+      v.querySelectorAll('.rm[data-r]').forEach(r => r.onclick = async e => { e.stopPropagation(); const x = items[r.dataset.r]; await sys.shelfRemove(x.src, x.id); draw(); });
+      const fi = $('#sf'); $('#dz').onclick = () => fi.click();
+      fi.onchange = async () => { const p = [...fi.files].map(f => sys.pathFor(f)).filter(Boolean); if (p.length) { await sys.heldAdd(p); toast('Added to shelf'); } };
+    };
+    shelfDraw = draw; draw();
+  };
+
+  // ---- Search and Apps in one place: pinned apps, recent apps, and search ----
+  const PIN = '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7"/></svg>';
   const SET = [['Display', 'display'], ['Sound', 'sound'], ['Bluetooth and devices', 'bluetooth'], ['Wi-Fi', 'network-wifi'], ['Network and internet', 'network'], ['Power and sleep', 'powersleep'], ['Battery', 'batterysaver'], ['Night light', 'nightlight'], ['Windows Update', 'windowsupdate'], ['Personalization', 'personalization'], ['Installed apps', 'appsfeatures'], ['Default apps', 'defaultapps'], ['Accessibility', 'easeofaccess'], ['Privacy', 'privacy'], ['Storage', 'storagesense'], ['Date and time', 'dateandtime'], ['Taskbar', 'taskbar'], ['Mouse', 'mousetouchpad'], ['Keyboard', 'typing'], ['Notifications', 'notifications']];
   const CMD = ['Task Manager', 'Device Manager'];
   R.Search = v => {
-    v.innerHTML = '<input id="q" placeholder="Search apps, settings and the web" autocomplete="off"><div id="res" class="list" style="margin-top:10px"></div>';
-    const qi = $('#q'), res = $('#res'); qi.value = S.q; let list = [], seq = 0;
+    v.innerHTML = '<input id="q" placeholder="Search apps, settings and the web" autocomplete="off"><div id="res" style="margin-top:14px"></div>';
+    const qi = $('#q'), res = $('#res'); qi.value = S.q; let list = [], seq = 0; const byId = {};
+    const launch = a => { sys.launchApp(a.id); if (!S.lock) closeP(); };
+    const icon = (a, cls) => a.icon ? `<img src="${a.icon}" alt="">` : `<span class="ai">${escH((a.name || '?')[0])}</span>`;
+    const tile = (a, pinned) => `<div class="at" data-id="${escH(a.id)}"><button class="atb" title="${escH(a.name)}">${icon(a)}<span class="al">${escH(a.name)}</span></button><i class="pn ${pinned ? 'on' : ''}" role="button" aria-label="${pinned ? 'Unpin' : 'Pin'}" title="${pinned ? 'Unpin' : 'Pin'}">${PIN}</i></div>`;
+    const toggle = async a => { const on = !(await sys.appsState()).pins.some(p => p.id === a.id); await sys.appsPin(a.id, on); toast((on ? 'Pinned ' : 'Unpinned ') + a.name); draw(); };
     const go = it => {
-      if (it.k === 'App') sys.launchApp(it.id);
-      else if (it.k === 'Setting') sys.launch('settings:' + it.id);
-      else if (it.k === 'Cmd') sys.launch(it.n);
+      if (it.k === 'Setting') sys.launch('settings:' + it.id); else if (it.k === 'Cmd') sys.launch(it.n);
       else window.open('https://www.google.com/search?q=' + encodeURIComponent(S.q.trim()), '_blank');
       if (!S.lock) closeP();
     };
     const draw = async () => {
-      const q = S.q.trim(), my = ++seq, ql = q.toLowerCase();
-      const apps = await sys.searchApps(q); if (my !== seq) return;
-      list = (apps || []).map(a => ({ k: 'App', n: a.name, id: a.id }));
-      if (ql) {
-        SET.filter(s => s[0].toLowerCase().includes(ql)).forEach(s => list.push({ k: 'Setting', n: s[0], id: s[1] }));
-        CMD.filter(c => c.toLowerCase().includes(ql)).forEach(c => list.push({ k: 'Cmd', n: c }));
-        list.push({ k: 'Web', n: 'Search the web for \u201c' + q + '\u201d' });
+      const q = S.q.trim(), ql = q.toLowerCase(), my = ++seq, st = await sys.appsState();
+      if (my !== seq) return;
+      const pinIds = new Set(st.pins.map(p => p.id));
+      if (!ql) {
+        const rec = st.recents.filter(a => !pinIds.has(a.id)); res.className = '';
+        st.pins.concat(rec).forEach(a => byId[a.id] = a);
+        res.innerHTML = (st.pins.length ? '<span class="sec">Pinned</span><div class="ag">' + st.pins.map(a => tile(a, true)).join('') + '</div>' : '') + (rec.length ? '<span class="sec" style="margin-top:14px">Recent</span><div class="ag">' + rec.map(a => tile(a, false)).join('') + '</div>' : '') + (!st.pins.length && !rec.length ? '<p class="hint">Type to search every app on your PC. Pin your favorites with the pin icon, and apps you open from here will appear as recents.</p>' : '');
+        const rows = n => Math.ceil(n / 6);
+        SZ.Search = [0, Math.min(570, 110 + (st.pins.length ? 30 + rows(st.pins.length) * 92 : 0) + (rec.length ? 44 + rows(rec.length) * 92 : 0) + (!st.pins.length && !rec.length ? 50 : 0))]; size();
+        res.querySelectorAll('.at').forEach(el => { const a = byId[el.dataset.id]; el.querySelector('.atb').onclick = () => launch(a); el.oncontextmenu = e => { e.preventDefault(); toggle(a); }; el.querySelector('.pn').onclick = e => { e.stopPropagation(); toggle(a); }; });
+        list = [...st.pins, ...rec].map(a => ({ k: 'App', a }));
+        return;
       }
-      res.innerHTML = (apps === null ? '<p style="color:var(--dim);font-size:12px;margin-bottom:8px">Indexing your apps...</p>' : '') + (ql ? '' : '<span class="sec">Apps</span>') + list.map((c, i) => `<button class="item" data-i="${i}"><span>${escH(c.n)}</span><small>${c.k === 'Cmd' ? 'App' : c.k}</small></button>`).join('');
-      res.querySelectorAll('.item').forEach(b => b.onclick = () => go(list[b.dataset.i]));
+      const apps = await sys.searchApps(q); if (my !== seq) return;
+      list = (apps || []).map(a => ({ k: 'App', a }));
+      SET.filter(s => s[0].toLowerCase().includes(ql)).forEach(s => list.push({ k: 'Setting', n: s[0], id: s[1] }));
+      CMD.filter(c => c.toLowerCase().includes(ql)).forEach(c => list.push({ k: 'Cmd', n: c }));
+      list.push({ k: 'Web', n: 'Search the web for \u201c' + q + '\u201d' });
+      res.className = 'list';
+      res.innerHTML = (apps === null ? '<p class="hint" style="margin-bottom:8px">Indexing your apps...</p>' : '') + list.map((c, i) => c.k === 'App'
+        ? `<div class="item arow" data-i="${i}"><span style="display:flex;align-items:center;gap:10px;min-width:0">${icon(c.a)}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(c.a.name)}</span></span><span class="row"><small>App</small><i class="pn ${pinIds.has(c.a.id) ? 'on' : ''}" role="button" aria-label="Pin" title="Pin">${PIN}</i></span></div>`
+        : `<button class="item" data-i="${i}"><span>${escH(c.n)}</span><small>${c.k === 'Cmd' ? 'App' : c.k}</small></button>`).join('');
+      SZ.Search = [0, Math.min(570, 120 + list.length * 46)]; size();
+      res.querySelectorAll('[data-i]').forEach(el => { const c = list[el.dataset.i]; el.onclick = () => c.k === 'App' ? launch(c.a) : go(c); const pn = el.querySelector('.pn'); if (pn) pn.onclick = e => { e.stopPropagation(); toggle(c.a); }; });
     };
     qi.oninput = () => { S.q = qi.value; draw(); };
-    qi.onkeydown = e => { if (e.key === 'Enter' && list[0]) go(list[0]); };
+    qi.onkeydown = e => { if (e.key === 'Enter' && list[0]) { const c = list[0]; c.k === 'App' ? launch(c.a) : go(c); } };
     draw(); setTimeout(() => { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }, 0);
   };
 })();
