@@ -72,9 +72,9 @@
 
   // Real now-playing info. With nothing playing, the hover popup shows time, date and weather.
   async function pollMedia() {
-    const m = await sys.nowPlaying();
-    if (!m || !/Playing|Paused/.test(m.status)) { S.np = false; S.mt = 'Nothing playing'; S.ma = 'Play something to control it here'; S.play = 0; S.pos = 0; }
-    else { S.np = true; S.mt = m.title || 'Unknown title'; S.ma = m.artist || ''; S.play = m.status === 'Playing' ? 1 : 0; S.pos = Math.floor(m.pos || 0); S.dur = Math.max(1, Math.floor(m.dur || 0)); }
+    const m = await sys.nowPlaying(S.artKey || '');
+    if (!m || !/Playing|Paused/.test(m.status)) { S.np = false; S.mt = 'Nothing playing'; S.ma = 'Play something to control it here'; S.play = 0; S.pos = 0; S.art = ''; S.artKey = ''; }
+    else { S.np = true; S.mt = m.title || 'Unknown title'; S.ma = m.artist || ''; S.play = m.status === 'Playing' ? 1 : 0; S.pos = Math.floor(m.pos || 0); S.dur = Math.max(1, Math.floor(m.dur || 0)); const key = (m.title || '') + '|' + (m.artist || ''); if (m.art) { S.art = m.art; S.artKey = key; } else if (S.artKey !== key) { S.art = ''; S.artKey = ''; } }
     syncMini();
     if (S.tab === 'Controls' && document.body.classList.contains('open')) {
       const h = document.querySelector('.media h4'), p = document.querySelector('.media p'), pp = $('#pp'), mb = $('#mb');

@@ -130,7 +130,7 @@ ipcMain.handle('apps', async () => {
   return res;
 });
 
-ipcMain.handle('nowplaying', async () => unwrap(await hostCall({ op: 'media' })));
+ipcMain.handle('nowplaying', async (e, have) => unwrap(await hostCall({ op: 'media', have: String(have || '') })));
 ipcMain.handle('focus', (e, pid) => hostCall({ op: 'focus', pid: clamp(pid, 1, 99999999) }));
 
 

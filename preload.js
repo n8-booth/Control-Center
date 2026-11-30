@@ -13,7 +13,7 @@ contextBridge.exposeInMainWorld('sys', {
   launch: n => ipcRenderer.invoke('launch', n),
   media: k => ipcRenderer.invoke('media', k),
   apps: () => ipcRenderer.invoke('apps'),
-  nowPlaying: () => ipcRenderer.invoke('nowplaying'),
+  nowPlaying: have => ipcRenderer.invoke('nowplaying', have),
   audioDevices: () => ipcRenderer.invoke('audio:devices'),
   audioSessions: () => ipcRenderer.invoke('audio:sessions'),
   setSession: (pid, v, m) => ipcRenderer.invoke('audio:setSession', pid, v, m),

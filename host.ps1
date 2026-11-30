@@ -388,7 +388,23 @@ function Handle($r) {
         if ($null -eq $s) { return @{ data = $null } }
         $mp = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
         $tl = $s.GetTimelineProperties()
-        return @{ data = @{ title = $mp.Title; artist = $mp.Artist; status = [string]$s.GetPlaybackInfo().PlaybackStatus; pos = $tl.Position.TotalSeconds; dur = ($tl.EndTime.TotalSeconds - $tl.StartTime.TotalSeconds) } }
+        $data = @{ title = $mp.Title; artist = $mp.Artist; status = [string]$s.GetPlaybackInfo().PlaybackStatus; pos = $tl.Position.TotalSeconds; dur = ($tl.EndTime.TotalSeconds - $tl.StartTime.TotalSeconds) }
+        try {
+          $key = "$($mp.Title)|$($mp.Artist)"
+          if ($r.have -ne $key -and $mp.Thumbnail) {
+            $null = [Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime]
+            $st = Await ($mp.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+            $net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st)
+            $ms = New-Object System.IO.MemoryStream
+            $net.CopyTo($ms)
+            if ($ms.Length -gt 0 -and $ms.Length -lt 3000000) {
+              $ct = $st.ContentType; if (-not $ct) { $ct = 'image/jpeg' }
+              $data.art = ('data:' + $ct + ';base64,' + [Convert]::ToBase64String($ms.ToArray()))
+            }
+            $net.Dispose(); $st.Dispose()
+          }
+        } catch { }
+        return @{ data = $data }
       } catch { return @{ data = $null } }
     }
     'hw' {
