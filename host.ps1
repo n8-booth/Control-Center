@@ -340,9 +340,46 @@ public static class Spi {
 }
 '@
 
-$audioErr = $null; $spiErr = $null
+$shSrc = @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)] public struct SHSIZE { public int cx; public int cy; }
+[StructLayout(LayoutKind.Sequential)] public struct SHBITMAP { public int bmType; public int bmWidth; public int bmHeight; public int bmWidthBytes; public ushort bmPlanes; public ushort bmBitsPixel; public IntPtr bmBits; }
+[ComImport, Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IShellItemImageFactory { [PreserveSig] int GetImage(SHSIZE size, int flags, out IntPtr hbm); }
+public static class ShellIcon {
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItemImageFactory f);
+  [DllImport("gdi32.dll")] static extern int GetObject(IntPtr h, int cb, ref SHBITMAP bm);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+  public static string Get(string id, int sz) {
+    IShellItemImageFactory f; Guid iid = new Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B");
+    if (SHCreateItemFromParsingName("shell:AppsFolder\\" + id, IntPtr.Zero, ref iid, out f) != 0 || f == null) return "";
+    IntPtr hb; SHSIZE s = new SHSIZE(); s.cx = sz; s.cy = sz;
+    if (f.GetImage(s, 4, out hb) != 0 || hb == IntPtr.Zero) return "";
+    try {
+      SHBITMAP bm = new SHBITMAP();
+      if (GetObject(hb, Marshal.SizeOf(typeof(SHBITMAP)), ref bm) == 0) return "";
+      using (Bitmap outB = new Bitmap(bm.bmWidth, bm.bmHeight, PixelFormat.Format32bppArgb)) {
+        if (bm.bmBitsPixel == 32 && bm.bmBits != IntPtr.Zero) {
+          using (Bitmap pa = new Bitmap(bm.bmWidth, bm.bmHeight, bm.bmWidthBytes, PixelFormat.Format32bppPArgb, bm.bmBits))
+          using (Graphics g = Graphics.FromImage(outB)) { g.Clear(Color.Transparent); g.DrawImage(pa, 0, 0, bm.bmWidth, bm.bmHeight); }
+        } else {
+          using (Bitmap raw = Bitmap.FromHbitmap(hb)) using (Graphics g = Graphics.FromImage(outB)) { g.DrawImage(raw, 0, 0, bm.bmWidth, bm.bmHeight); }
+        }
+        using (MemoryStream ms = new MemoryStream()) { outB.Save(ms, ImageFormat.Png); return Convert.ToBase64String(ms.ToArray()); }
+      }
+    } finally { DeleteObject(hb); }
+  }
+}
+'@
+
+$audioErr = $null; $spiErr = $null; $shErr = $null
 try { Add-Type -TypeDefinition $audioSrc -Language CSharp } catch { $audioErr = $_.Exception.Message }
 try { Add-Type -TypeDefinition $spiSrc -Language CSharp } catch { $spiErr = $_.Exception.Message }
+try { Add-Type -TypeDefinition $shSrc -Language CSharp -ReferencedAssemblies System.Drawing } catch { $shErr = $_.Exception.Message }
 
 $script:pinfo = @{}
 function ProcInfo($procId) {
@@ -463,6 +500,11 @@ function Handle($r) {
     'rebootPending' {
       $x = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
       return @{ data = [bool]$x }
+    }
+    'shellIcon' {
+      if ($shErr) { return @{ error = ('icon: ' + $shErr) } }
+      try { $d = [ShellIcon]::Get([string]$r.id, 64); if ($d) { return @{ data = ('data:image/png;base64,' + $d) } } } catch { }
+      return @{ data = $null }
     }
     'uwpIcon' {
       try {

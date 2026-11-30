@@ -2,6 +2,11 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.3.6
+
+### Fixed
+- App icons now show for Store and system apps (Snipping Tool, Settings, Calculator, Camera, Game Bar, Windows Security, Spotify, Claude and others). Icons are now fetched the same way the Start menu gets them, and pinned, recent and search results fetch any missing icons when they open instead of waiting for a background pass.
+
 ## 0.3.5
 
 ### Fixed

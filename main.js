@@ -194,8 +194,13 @@ async function appIcon(a) {
       }
     } catch {}
   }
-  if (a.id.includes('!')) { const r = await hostCall({ op: 'uwpIcon', id: a.id }); if (r && r.data) return r.data; }
+  { const r = await hostCall({ op: 'shellIcon', id: a.id }, 10000); if (r && r.data) return r.data; }
+  if (a.id.includes('!')) { const r = await hostCall({ op: 'uwpIcon', id: a.id }, 10000); if (r && r.data) return r.data; }
   return null;
+}
+async function ensureIcons(list) {
+  const work = Promise.all(list.filter(a => a && !a.icon).map(async a => { try { a.icon = await appIcon(a); } catch {} }));
+  await Promise.race([work, new Promise(r => setTimeout(r, 4000))]);
 }
 async function warmIcons() { for (const a of appIndex) { if (!a.icon) a.icon = await appIcon(a); } }
 async function loadAppIndex() {
@@ -211,15 +216,17 @@ async function loadAppIndex() {
   warmIcons();
 }
 app.whenReady().then(() => { setTimeout(loadAppIndex, 5000); setInterval(loadAppIndex, 1800000); });
-ipcMain.handle('apps:search', (e, q) => {
+ipcMain.handle('apps:search', async (e, q) => {
   q = String(q || '').trim().toLowerCase();
   if (!appIndex.length) return null;
   const seen = new Set(), out = [];
   const add = a => { if (!seen.has(a.name)) { seen.add(a.name); out.push({ name: a.name, id: a.id, icon: a.icon }); } };
-  if (!q) { appIndex.slice(0, 8).forEach(add); return out; }
+  if (!q) { appIndex.slice(0, 8).forEach(add); await ensureIcons(out.map(t => appIndex.find(a => a.id === t.id))); return out.map(t => ({ ...t, icon: (appIndex.find(a => a.id === t.id) || {}).icon || null })); }
   appIndex.filter(a => a.name.toLowerCase().startsWith(q)).forEach(add);
   appIndex.filter(a => a.name.toLowerCase().includes(q)).forEach(add);
-  return out.slice(0, 8);
+  const top = out.slice(0, 8);
+  await ensureIcons(top.map(t => appIndex.find(a => a.id === t.id)));
+  return top.map(t => ({ ...t, icon: (appIndex.find(a => a.id === t.id) || {}).icon || t.icon }));
 });
 ipcMain.handle('apps:launch', (e, id) => {
   if (!appIndex.some(a => a.id === id)) return;
@@ -257,6 +264,8 @@ function recentIds() {
 }
 ipcMain.handle('apps:state', async () => {
   if (!sysRecent.t) await refreshRecent(); else if (Date.now() - sysRecent.t > 30000) refreshRecent();
+  const pi = lstate.pins.map(id => appIndex.find(a => a.id === id)).filter(Boolean), ri = recentIds().map(id => appIndex.find(a => a.id === id)).filter(Boolean);
+  await ensureIcons([...pi, ...ri]);
   return { pins: resolveApps(lstate.pins), recents: resolveApps(recentIds()) };
 });
 ipcMain.handle('apps:pin', (e, id, on) => { lstate.pins = lstate.pins.filter(x => x !== id); if (on) lstate.pins.push(id); saveState(); });
