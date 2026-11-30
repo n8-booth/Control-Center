@@ -18,10 +18,10 @@
   let lv = S.vol, lm = S.mute, lb = S.br;
   sys.getVolume().then(v => { lv = S.vol = v.vol; lm = S.mute = v.muted ? 1 : 0; });
   sys.stats().then(s => { S.laptop = s.hasBattery ? 1 : 0; });
-  setInterval(() => {
+  const syncSys = () => {
     if (S.vol !== lv || S.mute !== lm) { lv = S.vol; lm = S.mute; sys.setVolume(lv, !!lm); }
     if (S.br !== lb) { lb = S.br; sys.setBrightness(lb).then(r => { if (r && r.error && !window.__brWarned) { window.__brWarned = 1; toast('Brightness control is not supported on this display'); } }); }
-  }, 200);
+  };
 
   // Media keys.
   document.addEventListener('click', e => {
@@ -66,7 +66,6 @@
       if (S.tab === 'Controls' && document.body.classList.contains('open')) R.Controls($('#view'));
     }
   }
-  setInterval(pollApps, 4000); pollApps();
   const _C = R.Controls;
   R.Controls = v => { _C(v); v.querySelectorAll('.ta').forEach((b, i) => b.addEventListener('click', () => S.run[i] && sys.focusApp(S.run[i][3]))); };
 
@@ -83,7 +82,6 @@
       if (mb) mb.style.width = Math.min(100, S.pos / S.dur * 100) + '%';
     }
   }
-  setInterval(pollMedia, 3000); pollMedia();
   document.addEventListener('click', e => { if (e.target.closest('#pp,#mpp,#prev,#mprev,#next,#mnext')) setTimeout(pollMedia, 700); }, true);
 
   // Close quickly when the mouse leaves the panel.
@@ -176,7 +174,7 @@
       if (S.tab === 'Today' && document.body.classList.contains('open')) R.Today($('#view'));
     }
   }
-  checkNotes(); setInterval(checkNotes, 60000);
+  setTimeout(checkNotes, 6000); setInterval(checkNotes, 120000);
 
   // ---- Real weather ----
   async function loadWeather() {
@@ -185,7 +183,7 @@
     syncMini();
     if (S.tab === 'Today' && document.body.classList.contains('open')) R.Today($('#view'));
   }
-  loadWeather(); setInterval(loadWeather, 900000);
+  setTimeout(loadWeather, 3000); setInterval(loadWeather, 900000);
 
   // ---- Stats: real numbers; hover a card to see what is using it ----
   const _St = R.Stats;
@@ -201,25 +199,27 @@
     const cards = s => {
       const a = [
         ['cpu', 'CPU', f(s.cpu) + '%', f(s.cpu), T(s.cpuT), '<small>Using the most CPU</small>' + tl(top.cpu, x => x.pct.toFixed(1) + '%'), 'xd'],
-        ['gpu', 'GPU', s.gpu == null ? 'n/a' : f(s.gpu) + '%', f(s.gpu), escH(s.gpuName || 'Graphics'), `<small>${escH(s.gpuName || 'Graphics adapter')}</small><small>Video memory: ${s.vramTotal ? Math.round(s.vramUsed || 0) + ' of ' + Math.round(s.vramTotal) + ' MB' : 'n/a'}</small><small>Temperature: ${T(s.gpuT)}</small>`, 'xd'],
-        ['mem', 'Memory', s.ramUsed.toFixed(1) + ' GB', s.ramUsed / s.ramTotal * 100, 'of ' + s.ramTotal.toFixed(0) + ' GB in use', '<small>Using the most memory</small>' + tl(top.mem, x => x.mb >= 1024 ? (x.mb / 1024).toFixed(1) + ' GB' : Math.round(x.mb) + ' MB'), 'xd'],
+        ['gpu', 'GPU', s.gpu == null ? 'n/a' : f(s.gpu) + '%', f(s.gpu), escH(s.gpuName || 'Graphics'), `<small>${escH(s.gpuName || 'Graphics adapter')}</small><small>3D engine load: ${s.gpu == null ? 'n/a' : f(s.gpu) + '%'}</small>`, 'xd'],
+        ['mem', 'Memory', s.ramUsed.toFixed(1) + ' GB', s.ramTotal ? s.ramUsed / s.ramTotal * 100 : 0, s.ramTotal ? 'of ' + s.ramTotal.toFixed(0) + ' GB in use' : '', '<small>Using the most memory</small>' + tl(top.mem, x => x.mb >= 1024 ? (x.mb / 1024).toFixed(1) + ' GB' : Math.round(x.mb) + ' MB'), 'xd'],
         ['net', 'Network', '\u2193 ' + f(s.dl) + ' Mbps', Math.min(100, s.dl), 'Upload ' + s.ul.toFixed(1) + ' Mbps', `<small>${escH(s.iface || 'Network adapter')}</small><small>Down ${s.dl.toFixed(1)} Mbps, up ${s.ul.toFixed(1)} Mbps</small>`, 'xd']];
       if (s.hasBattery) a.push(['bat', 'Battery', f(s.batt) + '%', f(s.batt), s.charging ? 'Charging' : s.ac ? 'Plugged in' : 'On battery', `<small>${s.timeLeft > 0 ? Math.floor(s.timeLeft / 60) + ' h ' + (s.timeLeft % 60) + ' min left' : 'Time left unknown'}</small><small>Health ${s.health != null ? Math.round(s.health) + '%' : 'n/a'}, charge cycles ${s.cycles ?? 'n/a'}</small>`, 'xu wide']);
       return a;
     };
     const mk = c => `<div class="cell ${c[6]}" data-k="${c[0]}"><div class="card"><div class="row" style="justify-content:space-between"><b style="font-size:13px">${c[1]}</b><span class="big">${c[2]}</span></div><div class="bar"><i style="width:${c[3]}%"></i></div><small class="sub">${c[4]}</small><div class="more">${c[5]}</div></div></div>`;
     const drvRows = ds => ds.map(d => `<div class="drv"><b>${escH(d.mount)}</b><div class="bar"><i style="width:${f(d.use)}%"></i></div><small>${f(d.use)}% full, ${gb(d.size - d.used)} free of ${gb(d.size)}</small></div>`).join('');
-    const drvMore = ds => ds.map(d => `<small>${escH(d.mount)} ${escH(d.fsType || '')}, ${gb(d.used)} used</small>`).join('');
+    const drvMore = ds => ds.map(d => `<small>${escH(d.mount)} ${gb(d.used)} used of ${gb(d.size)}</small>`).join('');
     const drvCell = ds => `<div class="cell xu wide tall" data-k="drv"><div class="card"><div class="row" style="justify-content:space-between"><b style="font-size:13px">Drives</b><small>${ds.length} drive${ds.length === 1 ? '' : 's'}</small></div><div class="drvs"></div><div class="more drmore"></div></div></div>`;
-    const tick = async () => {
+    const paint = s => {
       if (S.tab !== 'Stats' || !$('#sg')) return;
-      const s = await sys.stats(); if (S.tab !== 'Stats') return;
       const a = cards(s), ds = (s.drives || []).filter(d => d.size > 0), sig = a.map(c => c[0]).join() + (ds.length ? ',drv' : '');
       if (sg.dataset.sig !== sig) { sg.innerHTML = a.map(mk).join('') + (ds.length ? drvCell(ds) : ''); sg.dataset.sig = sig; }
       else a.forEach(c => { const e = sg.querySelector(`[data-k="${c[0]}"]`); e.querySelector('.big').textContent = c[2]; e.querySelector('i').style.width = Math.min(100, c[3]) + '%'; e.querySelector('.sub').textContent = c[4].replace(/&amp;/g, '&'); e.querySelector('.more').innerHTML = c[5]; });
       if (ds.length) { sg.querySelector('.drvs').innerHTML = drvRows(ds); sg.querySelector('.drmore').innerHTML = drvMore(ds); }
       SZ.Stats = [780, s.hasBattery ? 540 : 450]; size();
     };
+    paint({ cpu: 0, ramUsed: 0, ramTotal: 0, drives: [], dl: 0, ul: 0, hasBattery: !!S.laptop });   // layout appears instantly
+    sys.statsLast().then(s => { if (s) paint(s); });                                                // last known values, also instant
+    const tick = async () => { if (S.tab === 'Stats') paint(await sys.stats(true)); };
     const topPoll = async () => { if (S.tab === 'Stats') { const t = await sys.statsTop(); if (t) top = t; } };
     let n = 0; tick(); topPoll();
     R.Stats.t = setInterval(() => { tick(); if (++n % 2 === 0) topPoll(); }, 1500);
@@ -307,4 +307,48 @@
     qi.onkeydown = e => { if (e.key === 'Enter' && list[0]) { const c = list[0]; c.k === 'App' ? launch(c.a) : go(c); } };
     draw(); setTimeout(() => { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }, 0);
   };
+
+  // ---- Controls tiles: Wi-Fi, Bluetooth, Audio, Night light, Dark mode ----
+  let tiles = {};
+  const paintTiles = v => {
+    const set = (k, on, sub, avail = true) => { const bt = v.querySelector(`.tile[data-k="${k}"]`); if (!bt) return; bt.classList.toggle('on', !!on && avail); bt.style.opacity = avail ? 1 : .5; const s = bt.querySelector('small'); if (s) s.textContent = sub; };
+    set('wifi', S.wifi, tiles.wifi === null ? 'Not available' : S.wifi ? (tiles.ssid || 'On') : 'Off', tiles.wifi !== null);
+    set('bt', S.bt, tiles.bt === null ? 'Not available' : S.bt ? 'On' : 'Off', tiles.bt !== null);
+    set('audio', !S.mute, S.mute ? 'Muted' : (tiles.dev || 'Speakers'));
+    set('night', S.night, S.night ? 'Warm' : 'Off');
+    set('dark', S.dark, S.dark ? 'Dark' : 'Light', tiles.dark !== null);
+  };
+  const applyTiles = t => { tiles = t; if (t.wifi != null) S.wifi = t.wifi ? 1 : 0; if (t.bt != null) S.bt = t.bt ? 1 : 0; if (t.dark != null) S.dark = t.dark ? 1 : 0; };
+  sys.tileGet().then(t => { if (t) applyTiles(t); });
+  const _C2 = R.Controls;
+  R.Controls = v => {
+    _C2(v);
+    paintTiles(v);
+    sys.tileGet().then(t => { if (!t || S.tab !== 'Controls') return; applyTiles(t); paintTiles(v); });
+    v.querySelectorAll('.tile[data-k]').forEach(bt => bt.onclick = async () => {
+      const k = bt.dataset.k, name = bt.querySelector('b').textContent;
+      if ((k === 'wifi' && tiles.wifi === null) || (k === 'bt' && tiles.bt === null) || (k === 'dark' && tiles.dark === null)) return toast(name + ' is not available on this PC');
+      if (k === 'audio') { S.mute ^= 1; paintTiles(v); return; }
+      const on = !S[k]; S[k] = on ? 1 : 0; paintTiles(v);
+      const r = await sys.tileSet(k, on);
+      if (r && r.error) { S[k] = on ? 0 : 1; paintTiles(v); toast('Could not change ' + name); }
+    });
+    if (document.body.classList.contains('open')) pollApps();
+  };
+
+  // ---- Do background work only while the panel is open ----
+  const isOpen = () => document.body.classList.contains('open');
+  let tOpen = null, tMed = null, tk = 0, lastOpen = false;
+  const refreshVolume = () => sys.getVolume().then(x => { if (S.vol === lv && S.mute === lm) { lv = S.vol = x.vol; lm = S.mute = x.muted ? 1 : 0; } });
+  function startPolls() {
+    if (tOpen) return;
+    clearInterval(tMed); tMed = null;
+    refreshVolume(); pollMedia();
+    tOpen = setInterval(() => { syncSys(); tk++; if (tk % 7 === 0) pollMedia(); if (tk % 10 === 0 && S.tab === 'Controls') pollApps(); }, 300);
+  }
+  function stopPolls() { clearInterval(tOpen); tOpen = null; if (!tMed) tMed = setInterval(pollMedia, 20000); }
+  stopPolls();
+  new MutationObserver(() => { const o = isOpen(); if (o !== lastOpen) { lastOpen = o; o ? startPolls() : stopPolls(); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  $('#dock').addEventListener('mouseenter', pollMedia);
+  setTimeout(pollMedia, 4000);
 })();

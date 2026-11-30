@@ -1,7 +1,10 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('sys', {
   ignoreMouse: v => ipcRenderer.send('ignore', !!v),
-  stats: () => ipcRenderer.invoke('stats'),
+  stats: full => ipcRenderer.invoke('stats', !!full),
+  statsLast: () => ipcRenderer.invoke('stats:last'),
+  tileGet: () => ipcRenderer.invoke('tile:get'),
+  tileSet: (k, on) => ipcRenderer.invoke('tile:set', k, on),
   getVolume: () => ipcRenderer.invoke('vol:get'),
   setVolume: (v, m) => ipcRenderer.invoke('vol:set', v, m),
   setBrightness: v => ipcRenderer.invoke('br:set', v),

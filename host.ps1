@@ -2,6 +2,12 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
 
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $script:asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+} catch { $script:asTask = $null }
+function Await($op, $type) { $m = $script:asTask.MakeGenericMethod($type); $t = $m.Invoke($null, @($op)); $t.Wait(-1) | Out-Null; $t.Result }
+
 $audioSrc = @'
 using System;
 using System.Runtime.InteropServices;
@@ -161,6 +167,16 @@ public static class AudioHelper {
     if (v >= 0) ev.SetMasterVolumeLevelScalar(v, ref g);
     if (mute >= 0) ev.SetMute(mute == 1, ref g);
   }
+  public static string VolGet() {
+    IAudioEndpointVolume ev = EV(0); float v; bool m;
+    ev.GetMasterVolumeLevelScalar(out v); ev.GetMute(out m);
+    return ((int)Math.Round(v * 100)) + "\t" + (m ? 1 : 0);
+  }
+  public static void VolSet(float v, int mute) {
+    IAudioEndpointVolume ev = EV(0); Guid g = Guid.Empty;
+    if (v >= 0) ev.SetMasterVolumeLevelScalar(v, ref g);
+    if (mute >= 0) ev.SetMute(mute == 1, ref g);
+  }
   public static void SetDefault(string id) {
     IPolicyConfig pc = (IPolicyConfig)(new PolicyConfigCom());
     for (int r = 0; r < 3; r++) pc.SetDefaultEndpoint(id, r);
@@ -191,6 +207,19 @@ public static class Spi {
       SystemParametersInfo(action, (uint)size, p, 3);
     } finally { Marshal.FreeHGlobal(p); }
   }
+  [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+  [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+  [DllImport("gdi32.dll")] static extern bool SetDeviceGammaRamp(IntPtr dc, ushort[] ramp);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+  public static bool Warm(double r, double g, double b) {
+    ushort[] ramp = new ushort[768];
+    for (int i = 0; i < 256; i++) { int v = i * 257; ramp[i] = (ushort)(v * r); ramp[256 + i] = (ushort)(v * g); ramp[512 + i] = (ushort)(v * b); }
+    IntPtr dc = GetDC(IntPtr.Zero); bool ok = SetDeviceGammaRamp(dc, ramp); ReleaseDC(IntPtr.Zero, dc); return ok;
+  }
+  public static void Key(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); }
+  public static void Focus(IntPtr h) { ShowWindow(h, 9); SetForegroundWindow(h); }
   public static bool Contrast() { return (GetFlags(0x42, Marshal.SizeOf(typeof(HC))) & 1) != 0; }
   public static void SetContrast(bool on) { SetFlags(0x43, Marshal.SizeOf(typeof(HC)), on ? 3u : 2u); }
   public static bool Sticky() { return (GetFlags(0x3A, 8) & 1) != 0; }
@@ -216,6 +245,37 @@ function Running($n) { return [bool](Get-Process -Name $n -ErrorAction SilentlyC
 function Toggle($n, $exe, $on) {
   if ($on) { if (-not (Running $n)) { Start-Process $exe } }
   else { Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force }
+}
+
+$script:netPrev = @{}; $script:netT = $null; $script:gpuH = @{}; $script:gpuT = $null; $script:gpuName = $null
+$script:bh = $null; $script:bhT = $null; $script:tmp = $null; $script:tmpT = $null; $script:radioOk = $false; $script:smtc = $null
+
+function Radios {
+  $null = [Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]
+  $null = [Windows.Devices.Radios.RadioAccessStatus,Windows.System.Devices,ContentType=WindowsRuntime]
+  if (-not $script:radioOk) { $null = Await ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus]); $script:radioOk = $true }
+  return Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])
+}
+function SetRadio($kind, $on) {
+  $x = @(Radios) | Where-Object { "$($_.Kind)" -eq $kind } | Select-Object -First 1
+  if (-not $x) { throw "No $kind radio" }
+  $state = 'Off'; if ($on) { $state = 'On' }
+  $null = Await ($x.SetStateAsync($state)) ([Windows.Devices.Radios.RadioAccessStatus])
+}
+function GpuUtil {
+  try {
+    $now = [DateTime]::UtcNow
+    if (-not $script:gpuT -or ($now - $script:gpuT).TotalSeconds -gt 20) {
+      $script:gpuT = $now
+      $cat = New-Object System.Diagnostics.PerformanceCounterCategory('GPU Engine')
+      $names = @($cat.GetInstanceNames() | Where-Object { $_ -like '*engtype_3D*' })
+      foreach ($k in @($script:gpuH.Keys)) { if ($names -notcontains $k) { $script:gpuH.Remove($k) } }
+      foreach ($n in $names) { if (-not $script:gpuH.ContainsKey($n)) { $c = New-Object System.Diagnostics.PerformanceCounter('GPU Engine', 'Utilization Percentage', $n, $true); [void]$c.NextValue(); $script:gpuH[$n] = $c } }
+    }
+    $sum = 0.0
+    foreach ($c in $script:gpuH.Values) { try { $sum += $c.NextValue() } catch { } }
+    return [int][Math]::Min(100, [Math]::Round($sum))
+  } catch { return $null }
 }
 
 function Handle($r) {
@@ -308,6 +368,94 @@ function Handle($r) {
         if (-not $pick) { return @{ data = $null } }
         return @{ data = ('data:image/png;base64,' + [Convert]::ToBase64String([IO.File]::ReadAllBytes($pick.FullName))) }
       } catch { return @{ data = $null } }
+    }
+    'volGet' { $f = [AudioHelper]::VolGet().Split("`t"); return @{ data = @{ vol = [int]$f[0]; mute = ($f[1] -eq '1') } } }
+    'volSet' { [AudioHelper]::VolSet([single]$r.vol, [int]$r.mute); return @{ ok = $true } }
+    'mediaKey' { if ($spiErr) { return @{ error = $spiErr } }; [Spi]::Key([byte]$r.key); return @{ ok = $true } }
+    'focus' { if ($spiErr) { return @{ error = $spiErr } }; $q = Get-Process -Id ([int]$r.pid) -ErrorAction Stop; [Spi]::Focus($q.MainWindowHandle); return @{ ok = $true } }
+    'wins' {
+      $self = [int]$r.self
+      $l = @(Get-Process | Where-Object { $_.MainWindowTitle -and $_.Id -ne $self -and $_.ProcessName -notin 'TextInputHost','ApplicationFrameHost','Control Centre','electron' } | Select-Object -First 14 | ForEach-Object { $pp = $null; try { $pp = $_.Path } catch { }; @{ id = $_.Id; name = $_.ProcessName; path = $pp } })
+      return @{ data = $l }
+    }
+    'startapps' { $a = @(Get-StartApps | Sort-Object Name | ForEach-Object { @{ Name = $_.Name; AppID = $_.AppID } }); return @{ data = $a } }
+    'media' {
+      try {
+        $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+        $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties,Windows.Media.Control,ContentType=WindowsRuntime]
+        if (-not $script:smtc) { $script:smtc = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]) }
+        $s = $script:smtc.GetCurrentSession()
+        if ($null -eq $s) { return @{ data = $null } }
+        $mp = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+        $tl = $s.GetTimelineProperties()
+        return @{ data = @{ title = $mp.Title; artist = $mp.Artist; status = [string]$s.GetPlaybackInfo().PlaybackStatus; pos = $tl.Position.TotalSeconds; dur = ($tl.EndTime.TotalSeconds - $tl.StartTime.TotalSeconds) } }
+      } catch { return @{ data = $null } }
+    }
+    'hw' {
+      $o = @{}
+      try {
+        $b = Get-CimInstance Win32_Battery -ErrorAction Stop | Select-Object -First 1
+        if ($b) {
+          $st = [int]$b.BatteryStatus; $run = [int]$b.EstimatedRunTime; if ($run -gt 100000) { $run = $null }
+          $o.bat = @{ pct = [int]$b.EstimatedChargeRemaining; ac = (@(2,3,6,7,8,9,11) -contains $st); charging = (@(6,7,8,9) -contains $st); run = $run }
+          if (-not $script:bhT -or ([DateTime]::UtcNow - $script:bhT).TotalMinutes -gt 10) {
+            $script:bhT = [DateTime]::UtcNow; $script:bh = $null
+            try {
+              $full = (Get-CimInstance -Namespace root/WMI -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1).FullChargedCapacity
+              $des = (Get-CimInstance -Namespace root/WMI -ClassName BatteryStaticData -ErrorAction Stop | Select-Object -First 1).DesignedCapacity
+              $cyc = $null; try { $cyc = (Get-CimInstance -Namespace root/WMI -ClassName BatteryCycleCount -ErrorAction Stop | Select-Object -First 1).CycleCount } catch { }
+              if ($full -and $des) { $script:bh = @{ health = [Math]::Round($full / $des * 100); cycles = $cyc } }
+            } catch { }
+          }
+          if ($script:bh) { $o.bat.health = $script:bh.health; $o.bat.cycles = $script:bh.cycles }
+        }
+      } catch { }
+      if ($r.full) {
+        try {
+          $now = [DateTime]::UtcNow; $dt = 0.0; if ($script:netT) { $dt = ($now - $script:netT).TotalSeconds }
+          $best = $null; $bd = -1.0; $cur = @{}; $rxm = 0.0; $txm = 0.0
+          foreach ($a in @(Get-NetAdapterStatistics -ErrorAction Stop)) {
+            $rb = [double]$a.ReceivedBytes; $sb = [double]$a.SentBytes
+            $cur[$a.Name] = @($rb, $sb)
+            if ($script:netPrev.ContainsKey($a.Name) -and $dt -gt 0.2) {
+              $drx = ($rb - $script:netPrev[$a.Name][0]) * 8 / 1e6 / $dt
+              $dtx = ($sb - $script:netPrev[$a.Name][1]) * 8 / 1e6 / $dt
+              if (($drx + $dtx) -gt $bd) { $bd = $drx + $dtx; $best = $a.Name; $rxm = $drx; $txm = $dtx }
+            }
+          }
+          if (-not $best) { $fa = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1; if ($fa) { $best = $fa.Name } }
+          $script:netPrev = $cur; $script:netT = $now
+          $o.net = @{ rx = [Math]::Max(0, $rxm); tx = [Math]::Max(0, $txm); iface = $best }
+        } catch { }
+        $g = GpuUtil; if ($null -ne $g) { $o.gpu = $g }
+        if (-not $script:gpuName) { try { $script:gpuName = (Get-CimInstance Win32_VideoController | Select-Object -First 1).Name } catch { $script:gpuName = '' } }
+        $o.gpuName = $script:gpuName
+        if (-not $script:tmpT -or ([DateTime]::UtcNow - $script:tmpT).TotalSeconds -gt 15) {
+          $script:tmpT = [DateTime]::UtcNow; $script:tmp = $null
+          try { $z = Get-CimInstance -Namespace root/WMI -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1; if ($z) { $script:tmp = [Math]::Round($z.CurrentTemperature / 10 - 273.15) } } catch { }
+        }
+        $o.temp = $script:tmp
+      }
+      return @{ data = $o }
+    }
+    'tiles' {
+      $o = @{ wifi = $null; bt = $null; ssid = $null; dark = $null; dev = $null }
+      try { foreach ($x in @(Radios)) { if ("$($x.Kind)" -eq 'WiFi') { $o.wifi = ("$($x.State)" -eq 'On') } elseif ("$($x.Kind)" -eq 'Bluetooth') { $o.bt = ("$($x.State)" -eq 'On') } } } catch { }
+      try { if ($o.wifi) { $np = Get-NetConnectionProfile -ErrorAction Stop | Where-Object { $_.InterfaceAlias -match 'Wi-?Fi|Wireless' } | Select-Object -First 1; if ($np) { $o.ssid = $np.Name } } } catch { }
+      try { $v = (Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -ErrorAction Stop).AppsUseLightTheme; $o.dark = ($v -eq 0) } catch { }
+      if (-not $audioErr) { try { foreach ($line in [AudioHelper]::Devices().Split("`n", [StringSplitOptions]::RemoveEmptyEntries)) { $f = $line.Split("`t"); if ($f[0] -eq '0' -and $f[3] -eq '1') { $o.dev = ($f[2] -split ' \(')[0] } } } catch { } }
+      return @{ data = $o }
+    }
+    'tileSet' {
+      $on = [bool]$r.on
+      switch ($r.key) {
+        'wifi' { SetRadio 'WiFi' $on }
+        'bt' { SetRadio 'Bluetooth' $on }
+        'dark' { $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'; foreach ($n in 'AppsUseLightTheme','SystemUsesLightTheme') { Set-ItemProperty -Path $k -Name $n -Value ([int](-not $on)) -Type DWord } }
+        'night' { if ($spiErr) { return @{ error = $spiErr } }; if ($on) { [void][Spi]::Warm(1.0, 0.86, 0.64) } else { [void][Spi]::Warm(1.0, 1.0, 1.0) } }
+        default { return @{ error = 'unknown tile' } }
+      }
+      return @{ ok = $true }
     }
     default { return @{ error = 'unknown op' } }
   }

@@ -1,7 +1,7 @@
 {
   "name": "control-centre",
   "productName": "Control Centre",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A bottom-edge control centre, taskbar and quick settings panel for Windows",
   "author": "Control Centre",
   "main": "main.js",
@@ -9,10 +9,7 @@
     "start": "electron .",
     "dist": "electron-builder --win --publish never"
   },
-  "dependencies": {
-    "systeminformation": "^5.23.0",
-    "loudness": "^0.4.2"
-  },
+  "dependencies": {},
   "devDependencies": {
     "electron": "^33.0.0",
     "electron-builder": "^25.0.0"
@@ -25,12 +22,8 @@
       "preload.js",
       "index.html",
       "bridge.js",
-      "media.ps1",
       "host.ps1",
       "icon.png"
-    ],
-    "asarUnpack": [
-      "node_modules/loudness/**"
     ],
     "win": {
       "target": [

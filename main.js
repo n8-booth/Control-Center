@@ -3,8 +3,7 @@ const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const { execFile, spawn } = require('child_process');
-const si = require('systeminformation');
-const loudness = require('loudness');
+const os = require('os');
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -50,29 +49,35 @@ app.on('will-quit', () => globalShortcut.unregisterAll());
 
 ipcMain.on('ignore', (e, v) => v ? win.setIgnoreMouseEvents(true, { forward: true }) : win.setIgnoreMouseEvents(false));
 
-ipcMain.handle('stats', async () => {
-  try {
-    const [load, temp, mem, drv, net, bat, gfx] = await Promise.all([
-      si.currentLoad(), si.cpuTemperature(), si.mem(), si.fsSize(), si.networkStats('*'), si.battery(), si.graphics()]);
-    const g = (gfx.controllers || [])[0] || {};
-    const n = [...net].sort((a, b) => ((b.rx_sec || 0) + (b.tx_sec || 0)) - ((a.rx_sec || 0) + (a.tx_sec || 0)))[0] || {};
-    return {
-      cpu: load.currentLoad, cpuT: temp.main || null,
-      gpu: g.utilizationGpu ?? null, gpuT: g.temperatureGpu ?? null, gpuName: g.model || null,
-      vramTotal: g.memoryTotal || g.vram || null, vramUsed: g.memoryUsed ?? null,
-      ramUsed: mem.active / 1e9, ramTotal: mem.total / 1e9,
-      drives: drv.map(d => ({ mount: d.mount || d.fs, fsType: d.type, size: d.size, used: d.used, use: d.use })),
-      dl: (n.rx_sec || 0) * 8 / 1e6, ul: (n.tx_sec || 0) * 8 / 1e6, iface: n.iface || null,
-      hasBattery: !!bat.hasBattery, batt: bat.percent, charging: !!bat.isCharging, ac: !!bat.acConnected,
-      timeLeft: bat.timeRemaining ?? null,
-      health: (bat.maxCapacity && bat.designedCapacity) ? bat.maxCapacity / bat.designedCapacity * 100 : null,
-      cycles: bat.cycleCount ?? null
-    };
-  } catch { return { cpu: 0, ramUsed: 0, ramTotal: 1, drives: [], dl: 0, ul: 0, hasBattery: false }; }
+let lastStats = null, cpuPrev = null, drvCache = { t: 0, v: [] };
+const cpuSnap = () => { let idle = 0, total = 0; for (const c of os.cpus()) { const t = c.times; idle += t.idle; total += t.user + t.nice + t.sys + t.idle + t.irq; } return { idle, total }; };
+cpuPrev = cpuSnap();
+const cpuPct = () => { const n = cpuSnap(), d = n.total - cpuPrev.total, i = n.idle - cpuPrev.idle; cpuPrev = n; return d > 0 ? (1 - i / d) * 100 : 0; };
+function getDrives() {
+  if (Date.now() - drvCache.t < 5000) return drvCache.v;
+  const out = [];
+  for (let c = 65; c <= 90; c++) {
+    const mnt = String.fromCharCode(c) + ':';
+    try { const s = fs.statfsSync(mnt + '\\'); const size = s.blocks * s.bsize; if (size > 0) { const used = size - s.bavail * s.bsize; out.push({ mount: mnt, fsType: '', size, used, use: used / size * 100 }); } } catch {}
+  }
+  drvCache = { t: Date.now(), v: out }; return out;
+}
+ipcMain.handle('stats', async (e, full) => {
+  const total = os.totalmem();
+  const base = { cpu: cpuPct(), ramUsed: (total - os.freemem()) / 1e9, ramTotal: total / 1e9, drives: getDrives() };
+  const hw = unwrap(await hostCall({ op: 'hw', full: !!full })) || {};
+  const b = hw.bat, n = hw.net || {};
+  const out = { ...base, cpuT: hw.temp ?? null, gpu: hw.gpu ?? null, gpuT: null, gpuName: hw.gpuName || null, vramTotal: null, vramUsed: null,
+    dl: n.rx || 0, ul: n.tx || 0, iface: n.iface || null,
+    hasBattery: !!b, batt: b ? b.pct : 0, charging: !!(b && b.charging), ac: !!(b && b.ac),
+    timeLeft: b ? (b.run ?? null) : null, health: b ? (b.health ?? null) : null, cycles: b ? (b.cycles ?? null) : null };
+  if (full) lastStats = out;
+  return out;
 });
+ipcMain.handle('stats:last', () => lastStats);
 
-ipcMain.handle('vol:get', async () => { try { return { vol: await loudness.getVolume(), muted: await loudness.getMuted() }; } catch { return { vol: 50, muted: false }; } });
-ipcMain.handle('vol:set', async (e, v, m) => { try { await loudness.setVolume(clamp(v, 0, 100)); await loudness.setMuted(!!m); } catch {} });
+ipcMain.handle('vol:get', async () => unwrap(await hostCall({ op: 'volGet' })) || { vol: 50, muted: false });
+ipcMain.handle('vol:set', (e, v, mute) => hostCall({ op: 'volSet', vol: clamp(v, 0, 100) / 100, mute: mute ? 1 : 0 }));
 
 const PW = {
   'Lock': ['rundll32.exe', ['user32.dll,LockWorkStation']],
@@ -104,38 +109,19 @@ ipcMain.handle('launch', (e, n) => {
   else spawn('cmd.exe', ['/c', 'start', '', t], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 });
 
-const VK = { playpause: '0xB3', next: '0xB0', prev: '0xB1' };
-ipcMain.handle('media', (e, k) => {
-  if (!VK[k]) return;
-  return ps(`$s='[DllImport("user32.dll")]public static extern void keybd_event(byte b,byte s,uint f,int e);';Add-Type -MemberDefinition $s -Name K -Namespace W;[W.K]::keybd_event(${VK[k]},0,0,0);[W.K]::keybd_event(${VK[k]},0,2,0)`);
-});
+const VK = { playpause: 179, next: 176, prev: 177 };
+ipcMain.handle('media', (e, k) => VK[k] ? hostCall({ op: 'mediaKey', key: VK[k] }) : null);
 
 const iconCache = new Map();
 ipcMain.handle('apps', async () => {
-  const out = await ps(`Get-Process | Where-Object {$_.MainWindowTitle -and $_.Id -ne ${process.pid} -and $_.ProcessName -notin 'TextInputHost','ApplicationFrameHost','Control Centre','electron'} | Select-Object -First 14 Id,ProcessName,Path | ConvertTo-Json -Compress`);
-  let list = []; try { list = [].concat(JSON.parse(out || '[]')); } catch {}
-  const seen = new Set(), res = [];
-  for (const p of list) {
-    if (seen.has(p.ProcessName)) continue; seen.add(p.ProcessName);
-    let icon = null;
-    if (p.Path) {
-      if (!iconCache.has(p.Path)) { try { iconCache.set(p.Path, (await app.getFileIcon(p.Path, { size: 'large' })).toDataURL()); } catch { iconCache.set(p.Path, null); } }
-      icon = iconCache.get(p.Path);
-    }
-    res.push({ pid: p.Id, name: p.ProcessName, icon });
-  }
+  const r = await hostCall({ op: 'wins', self: process.pid });
+  const list = (r && !r.error && r.data) || [], seen = new Set(), res = [];
+  for (const p of list) { if (seen.has(p.name)) continue; seen.add(p.name); res.push({ pid: p.id, name: p.name, icon: await iconFor(p.path) }); }
   return res;
 });
 
-ipcMain.handle('nowplaying', async () => {
-  try {
-    const script = fs.readFileSync(path.join(__dirname, 'media.ps1'), 'utf8');
-    const enc = Buffer.from(script, 'utf16le').toString('base64');
-    const out = await new Promise(r => execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', enc], { windowsHide: true, timeout: 8000 }, (e, o) => r(e ? '' : String(o))));
-    return JSON.parse(out.trim() || 'null');
-  } catch { return null; }
-});
-ipcMain.handle('focus', (e, pid) => ps(`Add-Type 'using System;using System.Runtime.InteropServices;public class F{[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);[DllImport("user32.dll")]public static extern bool ShowWindow(IntPtr h,int c);}';$h=(Get-Process -Id ${clamp(pid, 1, 99999999)}).MainWindowHandle;[F]::ShowWindow($h,9);[F]::SetForegroundWindow($h)`));
+ipcMain.handle('nowplaying', async () => unwrap(await hostCall({ op: 'media' })));
+ipcMain.handle('focus', (e, pid) => hostCall({ op: 'focus', pid: clamp(pid, 1, 99999999) }));
 
 
 // ---- Resident PowerShell host: audio devices, per-app volume, microphone, brightness, accessibility ----
@@ -205,12 +191,12 @@ async function warmIcons() { for (const a of appIndex) { if (!a.icon) a.icon = a
 async function loadAppIndex() {
   scanLnk(path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs'));
   scanLnk(path.join(app.getPath('appData'), 'Microsoft\\Windows\\Start Menu\\Programs'));
-  const out = await ps('Get-StartApps | Sort-Object Name | Select-Object Name,AppID | ConvertTo-Json -Compress');
+  const r0 = await hostCall({ op: 'startapps' }); const out = r0 && !r0.error ? JSON.stringify(r0.data || []) : '[]';
   const old = new Map(appIndex.map(a => [a.id, a.icon]));
   try { appIndex = [].concat(JSON.parse(out || '[]')).filter(a => a && a.Name && a.AppID).map(a => ({ name: a.Name, id: a.AppID, icon: old.get(a.AppID) || null })); } catch {}
   warmIcons();
 }
-app.whenReady().then(() => { loadAppIndex(); setInterval(loadAppIndex, 600000); });
+app.whenReady().then(() => { setTimeout(loadAppIndex, 5000); setInterval(loadAppIndex, 1800000); });
 ipcMain.handle('apps:search', (e, q) => {
   q = String(q || '').trim().toLowerCase();
   if (!appIndex.length) return null;
@@ -289,15 +275,20 @@ async function thumbFor(x) {
   if (!x.thumb) x.icon = await iconFor(x.path);
   notifyShelf();
 }
+let imgAt = 0;
 function pollClip() {
   try {
-    if (clipboard.availableFormats().some(f => /ExcludeClipboardContentFromMonitorProcessing/i.test(f))) return; // password managers
+    const fm = clipboard.availableFormats();
+    if (fm.some(f => /ExcludeClipboardContentFromMonitorProcessing/i.test(f))) return; // password managers
     let item = null, fp = '';
     try { fp = clipboard.readBuffer('FileNameW').toString('ucs2').replace(/\0/g, ''); } catch {}
     if (fp && fs.existsSync(fp)) item = { kind: 'file', path: fp, sig: 'f:' + fp };
-    if (!item) {
+    if (!item && fm.some(f => f.startsWith('image/'))) {
+      const now = Date.now();
+      if (lastSig.startsWith('i:') && now - imgAt < 3000) return; // do not re-decode a large image every tick
+      imgAt = now;
       const img = clipboard.readImage();
-      if (!img.isEmpty()) { const sz = img.getSize(); const h = crypto.createHash('md5').update(img.resize({ width: 24, height: 24 }).toBitmap()).digest('hex'); item = { kind: 'image', img, sig: 'i:' + sz.width + 'x' + sz.height + ':' + h }; }
+      if (!img.isEmpty()) { const sz = img.getSize(); const hh = crypto.createHash('md5').update(img.resize({ width: 24, height: 24 }).toBitmap()).digest('hex'); item = { kind: 'image', img, sig: 'i:' + sz.width + 'x' + sz.height + ':' + hh }; }
     }
     if (!item) { const t = clipboard.readText(); if (t && t.trim()) item = { kind: 'text', text: t.slice(0, 4000), sig: 't:' + t.slice(0, 4000) }; }
     if (!item || item.sig === lastSig) return;
@@ -312,7 +303,7 @@ function pollClip() {
     notifyShelf();
   } catch {}
 }
-app.whenReady().then(() => setInterval(pollClip, 800));
+app.whenReady().then(() => setInterval(pollClip, 1000));
 const IGN = /\.(crdownload|part|tmp|download)$|^desktop\.ini$/i;
 function listDownloads() {
   const out = [];
@@ -363,3 +354,11 @@ ipcMain.on('drag:start', (e, src, id) => {
   try { if (x.thumb) { const t = nativeImage.createFromDataURL(x.thumb); if (!t.isEmpty()) icon = t.resize({ width: 64 }); } } catch {}
   e.sender.startDrag({ file, icon });
 });
+
+
+// ---- Controls tiles, night light restore on quit, and host pre-warm ----
+let nightOn = false;
+ipcMain.handle('tile:get', async () => unwrap(await hostCall({ op: 'tiles' })));
+ipcMain.handle('tile:set', async (e, k, on) => { const r = await hostCall({ op: 'tileSet', key: String(k), on: !!on }); if (k === 'night' && r && !r.error) nightOn = !!on; return r; });
+app.on('before-quit', e => { if (nightOn && host) { nightOn = false; e.preventDefault(); hostCall({ op: 'tileSet', key: 'night', on: false }, 1500).finally(() => app.quit()); } });
+app.whenReady().then(() => setTimeout(() => hostCall({ op: 'hw', full: true }), 2500));
