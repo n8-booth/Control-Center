@@ -72,7 +72,7 @@
     S.run = run;
     if (sig === appSig) return;
     appSig = sig;
-    if (S.tab === 'Controls' && document.body.classList.contains('open')) paintTb();
+    if ((S.tab === 'Controls' || S.tab === 'Search') && document.body.classList.contains('open')) paintTb();
   }
 
   // Real now-playing info. With nothing playing, the hover popup shows time, date and weather.
@@ -273,6 +273,8 @@
   const PIN = '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7"/></svg>';
   const SET = [['Display', 'display'], ['Sound', 'sound'], ['Bluetooth and devices', 'bluetooth'], ['Wi-Fi', 'network-wifi'], ['Network and internet', 'network'], ['Power and sleep', 'powersleep'], ['Battery', 'batterysaver'], ['Night light', 'nightlight'], ['Windows Update', 'windowsupdate'], ['Personalization', 'personalization'], ['Installed apps', 'appsfeatures'], ['Default apps', 'defaultapps'], ['Accessibility', 'easeofaccess'], ['Privacy', 'privacy'], ['Storage', 'storagesense'], ['Date and time', 'dateandtime'], ['Taskbar', 'taskbar'], ['Mouse', 'mousetouchpad'], ['Keyboard', 'typing'], ['Notifications', 'notifications']];
   const CMD = ['Task Manager', 'Device Manager'];
+  let searchBase = 300;
+  const fitSearch = () => { SZ.Search = [0, Math.min(670, searchBase + (S.run.length ? 40 : 0))]; size(); };
   R.Search = v => {
     v.innerHTML = '<input id="q" placeholder="Search apps, settings and the web" autocomplete="off"><div id="res" style="margin-top:14px"></div>';
     const qi = $('#q'), res = $('#res'); qi.value = S.q; let list = [], seq = 0; const byId = {};
@@ -294,7 +296,7 @@
         st.pins.concat(rec).forEach(a => byId[a.id] = a);
         res.innerHTML = (st.pins.length ? '<span class="sec">Pinned</span><div class="ag">' + st.pins.map(a => tile(a, true)).join('') + '</div>' : '') + (rec.length ? '<span class="sec" style="margin-top:14px">Recent</span><div class="ag">' + rec.map(a => tile(a, false)).join('') + '</div>' : '') + (!st.pins.length && !rec.length ? '<p class="hint">Type to search every app on your PC. Pin your favorites with the pin icon, and apps you open from here will appear as recents.</p>' : '');
         const rows = n => Math.ceil(n / 6);
-        SZ.Search = [0, Math.min(570, 110 + (st.pins.length ? 30 + rows(st.pins.length) * 92 : 0) + (rec.length ? 44 + rows(rec.length) * 92 : 0) + (!st.pins.length && !rec.length ? 50 : 0))]; size();
+        searchBase = Math.min(570, 110 + (st.pins.length ? 30 + rows(st.pins.length) * 92 : 0) + (rec.length ? 44 + rows(rec.length) * 92 : 0) + (!st.pins.length && !rec.length ? 50 : 0)); fitSearch();
         res.querySelectorAll('.at').forEach(el => { const a = byId[el.dataset.id]; el.querySelector('.atb').onclick = () => launch(a); el.oncontextmenu = e => { e.preventDefault(); toggle(a); }; el.querySelector('.pn').onclick = e => { e.stopPropagation(); toggle(a); }; });
         list = [...st.pins, ...rec].map(a => ({ k: 'App', a }));
         return;
@@ -308,11 +310,12 @@
       res.innerHTML = (apps === null ? '<p class="hint" style="margin-bottom:8px">Indexing your apps...</p>' : '') + list.map((c, i) => c.k === 'App'
         ? `<div class="item arow" data-i="${i}"><span style="display:flex;align-items:center;gap:10px;min-width:0">${icon(c.a)}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(c.a.name)}</span></span><span class="row"><small>App</small><i class="pn ${pinIds.has(c.a.id) ? 'on' : ''}" role="button" aria-label="Pin" title="Pin">${PIN}</i></span></div>`
         : `<button class="item" data-i="${i}"><span>${escH(c.n)}</span><small>${c.k === 'Cmd' ? 'App' : c.k}</small></button>`).join('');
-      SZ.Search = [0, Math.min(570, 120 + list.length * 46)]; size();
+      searchBase = Math.min(570, 120 + list.length * 46); fitSearch();
       res.querySelectorAll('[data-i]').forEach(el => { const c = list[el.dataset.i]; el.onclick = () => c.k === 'App' ? launch(c.a) : go(c); const pn = el.querySelector('.pn'); if (pn) pn.onclick = e => { e.stopPropagation(); toggle(c.a); }; });
     };
     qi.oninput = () => { S.q = qi.value; draw(); };
     qi.onkeydown = e => { if (e.key === 'Enter' && list[0]) { const c = list[0]; c.k === 'App' ? launch(c.a) : go(c); } };
+    v.insertAdjacentHTML('beforeend', '<div class="tbslot"></div>'); paintTb(); pollApps();
     draw(); setTimeout(() => { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }, 0);
   };
 
@@ -351,7 +354,7 @@
   function startPolls() {
     if (tOpen) return;
     refreshVolume(); pollMedia();
-    tOpen = setInterval(() => { syncSys(); tk++; if (tk % 7 === 0) pollMedia(); if (tk % 10 === 0 && S.tab === 'Controls') pollApps(); if (tk % 17 === 0) refreshShelf(); }, 300);
+    tOpen = setInterval(() => { syncSys(); tk++; if (tk % 7 === 0) pollMedia(); if (tk % 10 === 0 && (S.tab === 'Controls' || S.tab === 'Search')) pollApps(); if (tk % 17 === 0) refreshShelf(); }, 300);
   }
   let clearT = 0;
   function stopPolls() {
@@ -422,12 +425,12 @@
     });
   }
   function paintTb() {
-    const v = $('#view'); if (!v || S.tab !== 'Controls') return;
-    const html = S.run.length ? `<div class="tb">${S.run.map((a, i) => `<button class="ta ${a[6] ? 'on' : ''} ${a[5].length > 1 ? 'multi' : ''}" data-i="${i}" title="${escH(a[5].length === 1 && a[5][0].t ? a[5][0].t : a[0])}" aria-label="${escH(a[0])}"><span style="background:${a[4] ? 'transparent' : a[2]}">${a[4] ? `<img src="${a[4]}" alt="">` : escH(a[1])}</span></button>`).join('')}</div>` : '';
+    const v = $('#view'); if (!v || (S.tab !== 'Controls' && S.tab !== 'Search')) return;
+    const html = S.run.length ? `<div class="tb">${S.run.map((a, i) => `<button class="ta ${a[6] ? 'on' : ''} ${a[5].length > 1 ? 'multi' : ''} ${isFlash(a) ? 'flash' : ''}" data-i="${i}" title="${escH(a[5].length === 1 && a[5][0].t ? a[5][0].t : a[0])}" aria-label="${escH(a[0])}"><span style="background:${a[4] ? 'transparent' : a[2]}">${a[4] ? `<img src="${a[4]}" alt="">` : escH(a[1])}</span></button>`).join('')}</div>` : '';
     const old = v.querySelector('.tb');
     if (old) { if (html) old.outerHTML = html; else old.remove(); }
-    else if (html) { const md = v.querySelector('.media'); if (md) md.insertAdjacentHTML('afterend', html); }
-    bindTb(v); size();
+    else if (html) { const slot = v.querySelector('.tbslot'), md = v.querySelector('.media'); if (slot) slot.insertAdjacentHTML('beforeend', html); else if (md) md.insertAdjacentHTML('afterend', html); }
+    bindTb(v); if (S.tab === 'Search') fitSearch(); else size();
     if (pv) syncPrev();
   }
   const _C3 = R.Controls;
@@ -441,14 +444,36 @@
   render = function () { hidePrev(); return _render.apply(this, arguments); };
 
   // ---- Windows key: open straight to Search (or close) ----
+  let kbAt = 0, lastWk = 0, refocused = false;
   sys.onWinKey(() => {
+    const now = Date.now(); if (now - lastWk < 300) { sys.log('winkey ignored (duplicate)'); return; } lastWk = now;
+    if (isOpen() && now - kbAt < 700 && S.kb) { sys.log('winkey ignored (just opened)'); return; }
     if (isOpen()) {
       if (!S.lock) { closeP(); return; }
       S.kb = true; S.tab = 'Search'; render(); sys.focusSelf(); return;
     }
-    S.kb = true; S.kbMouse = false; S.q = ''; openP('Search');
+    S.kb = true; S.kbMouse = false; S.q = ''; kbAt = now; refocused = false; openP('Search');
     sys.focusSelf().then(() => { const q = $('#q'); if (q) q.focus(); });
   });
   window.addEventListener('focus', () => { if (isOpen() && S.tab === 'Search') { const q = $('#q'); if (q) q.focus(); } });
-  window.addEventListener('blur', () => { if (S.kb && isOpen() && !S.lock) { S.kb = false; closeP(); } });
+  window.addEventListener('blur', () => {
+    if (!(S.kb && isOpen() && !S.lock)) return;
+    const age = Date.now() - kbAt;
+    if (age < 900) { sys.log('blur ' + age + 'ms after Windows-key open; refocusing'); if (!refocused) { refocused = true; sys.focusSelf(); } return; }
+    setTimeout(() => { if (S.kb && isOpen() && !S.lock && !document.hasFocus()) { S.kb = false; closeP(); } }, 150);
+  });
+
+  // ---- Apps asking for attention (the orange taskbar flash) ----
+  S.flash = new Set();
+  function isFlash(a) { return !!(S.flash && S.flash.size && a[5].some(w => S.flash.has(w.h))); }
+  function markFlash() {
+    const f = S.run.find(isFlash); S.flashName = f ? f[0] : '';
+    document.querySelectorAll('#view .ta').forEach(btn => { const a = S.run[+btn.dataset.i]; btn.classList.toggle('flash', !!a && isFlash(a)); });
+    syncMini();
+  }
+  sys.onFlash(async list => {
+    S.flash = new Set((list || []).map(Number));
+    markFlash();
+    if (S.flash.size) { await pollApps(); markFlash(); }
+  });
 })();

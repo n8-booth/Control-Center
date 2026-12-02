@@ -162,7 +162,7 @@ function startHost() {
     hostBuf += d; let i;
     while ((i = hostBuf.indexOf('\n')) >= 0) {
       const line = hostBuf.slice(0, i).trim(); hostBuf = hostBuf.slice(i + 1); if (!line) continue;
-      try { const r = JSON.parse(line); if (r.event) { hostEvent(r.event); continue; } const cb = pend.get(r.id); if (cb) { pend.delete(r.id); cb(r); } } catch { log('bad line: ' + line.slice(0, 200)); }
+      try { const r = JSON.parse(line); if (r.event) { hostEvent(r.event, r); continue; } const cb = pend.get(r.id); if (cb) { pend.delete(r.id); cb(r); } } catch { log('bad line: ' + line.slice(0, 200)); }
     }
   });
   host.stderr.on('data', d => log('stderr: ' + d));
@@ -530,12 +530,17 @@ async function initEvents() {
   else if (!clipFallback) clipFallback = setInterval(pollClip, 2000);
   if (winKeyOn !== null) hostCall({ op: 'winkey', on: winKeyOn });
 }
-function hostEvent(ev) {
+const flashing = new Set();
+function pushFlash() { if (win && !win.isDestroyed()) win.webContents.send('flash', [...flashing]); }
+function hostEvent(ev, r) {
   if (ev === 'clip') { clearTimeout(clipT); clipT = setTimeout(pollClip, 120); }
-  else if (ev === 'winkey' && win && !win.isDestroyed()) win.webContents.send('winkey');
+  else if (ev === 'winkey' && win && !win.isDestroyed()) { log('winkey'); win.webContents.send('winkey'); }
+  else if (ev === 'flash') { if (!flashing.has(+r.h)) { flashing.add(+r.h); pushFlash(); } }
+  else if (ev === 'activated' || ev === 'destroyed') { if (flashing.delete(+r.h)) pushFlash(); }
 }
+ipcMain.on('ui:log', (e, s) => log('ui: ' + String(s).slice(0, 300)));
 ipcMain.handle('winkey:set', (e, on) => { winKeyOn = !!on; return hostCall({ op: 'winkey', on: winKeyOn }); });
-ipcMain.handle('focus:self', async () => { if (!win) return; win.focus(); await hostCall({ op: 'focusHwnd', h: selfHwnd() }); });
+ipcMain.handle('focus:self', async () => { if (!win) return; const r = await hostCall({ op: 'focusHwnd', h: selfHwnd() }, 3000); win.focus(); win.webContents.focus(); return !!(r && r.data); });
 ipcMain.handle('focus:restore', () => hostCall({ op: 'restoreFg' }));
 
 // ---- Taskbar windows: activate, focus, close and live previews ----

@@ -466,10 +466,26 @@ public static class Bg {
   static LLProc kbProc; static WndProcD wndProc; static WinEvtProc fgProc;
   static IntPtr kbHook = IntPtr.Zero; static uint loopTid = 0; static bool winDown = false, other = false;
   public static long Self = 0; public static int SelfPid = 0; public static long LastFg = 0;
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessage(string s);
+  [DllImport("user32.dll")] static extern bool RegisterShellHookWindow(IntPtr h);
+  static uint shellMsg = 0;
+  static void EmitH(string ev, IntPtr h) {
+    long hv = h.ToInt64();
+    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o) { try { Console.Out.WriteLine("{\"event\":\"" + ev + "\",\"h\":" + hv + "}"); Console.Out.Flush(); } catch { } });
+  }
   static void Emit(string ev) {
     System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o) { try { Console.Out.WriteLine("{\"event\":\"" + ev + "\"}"); Console.Out.Flush(); } catch { } });
   }
-  static IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l) { if (m == 0x031D) Emit("clip"); return DefWindowProc(h, m, w, l); }
+  static IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l) {
+    if (m == 0x031D) Emit("clip");
+    else if (shellMsg != 0 && m == shellMsg) {
+      int code = w.ToInt32();
+      if (code == 0x8006) EmitH("flash", l);
+      else if (code == 4 || code == 0x8004) EmitH("activated", l);
+      else if (code == 2) EmitH("destroyed", l);
+    }
+    return DefWindowProc(h, m, w, l);
+  }
   static void OnFg(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint tid, uint time) {
     if (h == IntPtr.Zero || h.ToInt64() == Self) return;
     uint pid; GetWindowThreadProcessId(h, out pid); if (SelfPid != 0 && pid == (uint)SelfPid) return;
@@ -508,8 +524,9 @@ public static class Bg {
         wndProc = WndProc;
         WNDCLASS wc = new WNDCLASS(); wc.proc = wndProc; wc.inst = GetModuleHandle(null); wc.cls = "CCHostMsgWnd";
         RegisterClass(ref wc);
-        IntPtr hw = CreateWindowEx(0, "CCHostMsgWnd", "", 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, wc.inst, IntPtr.Zero);
+        IntPtr hw = CreateWindowEx(0x80, "CCHostMsgWnd", "", 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, wc.inst, IntPtr.Zero);
         if (hw == IntPtr.Zero || !AddClipboardFormatListener(hw)) err = "clipboard listener failed";
+        if (hw != IntPtr.Zero) { shellMsg = RegisterWindowMessage("SHELLHOOK"); if (!RegisterShellHookWindow(hw)) shellMsg = 0; }
         fgProc = OnFg;
         SetWinEventHook(3, 3, IntPtr.Zero, fgProc, 0, 0, 0);
       } catch (Exception e) { err = e.Message; }

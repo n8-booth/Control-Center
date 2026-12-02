@@ -48,5 +48,7 @@ contextBridge.exposeInMainWorld('sys', {
   focusSelf: () => ipcRenderer.invoke('focus:self'),
   restoreFocus: () => ipcRenderer.invoke('focus:restore'),
   onWinKey: f => ipcRenderer.on('winkey', () => f()),
+  onFlash: f => ipcRenderer.on('flash', (e, l) => f(l)),
+  log: s => ipcRenderer.send('ui:log', s),
   onToggle: f => ipcRenderer.on('toggle', () => f())
 });

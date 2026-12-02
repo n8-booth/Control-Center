@@ -2,6 +2,16 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.4.3
+
+### Added
+- The taskbar now appears at the bottom of Search too, with the same previews and click behavior as on Controls.
+- Apps that want your attention (for example a new Discord message) flash orange on the taskbar, like on Windows, then stay highlighted until you switch to them.
+- The notification dot on the closed tab slowly blinks while you have notifications or an app wants your attention. Hovering the tab tells you which app it is.
+
+### Fixed
+- The Windows key sometimes opened the panel and closed it again immediately, so you had to press it twice. A momentary loss of focus right after opening is now ignored (the panel takes focus back instead), and duplicate key events are filtered out. Windows-key events are now written to the log to help track down any remaining cases.
+
 ## 0.4.2
 
 ### Fixed
