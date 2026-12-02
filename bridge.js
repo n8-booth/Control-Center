@@ -10,8 +10,8 @@
   let ig = null;
   const setIg = v => { if (v !== ig) { ig = v; sys.ignoreMouse(v); } };
   setIg(true);
-  document.addEventListener('mousemove', e => setIg(!e.target.closest('#island,#dock,.pop,#toast')));
-  document.documentElement.addEventListener('mouseleave', () => { setIg(true); if (!S.lock && !S.kb) setTimeout(() => { if (!S.kb) closeP(); }, 250); });
+  document.addEventListener('mousemove', e => { const inside = !!e.target.closest('#island,#dock,.pop,#toast'); setIg(!inside); if (inside && S.kb && e.target.closest('#island')) S.kbMouse = true; });
+  document.documentElement.addEventListener('mouseleave', () => { setIg(true); if (!window.__holdOpen()) setTimeout(() => { if (!window.__holdOpen()) closeP(); }, 250); });
   sys.onToggle(() => document.body.classList.contains('open') ? closeP() : openP());
 
   // Volume and brightness: push page state to Windows.
@@ -23,6 +23,11 @@
     if (S.vol !== lv || S.mute !== lm) { lv = S.vol; lm = S.mute; sys.setVolume(lv, !!lm); }
     if (S.br !== lb) { lb = S.br; sys.setBrightness(lb).then(r => { if (r && r.error && !window.__brWarned) { window.__brWarned = 1; toast('Brightness control is not supported on this display'); } }); }
   };
+
+  // Send slider changes live while dragging: one request in flight at a time, always ending on the latest value.
+  const live = fn => { let busy = false, next = null; const run = async a => { busy = true; try { await fn(...a); } catch {} busy = false; if (next) { const n = next; next = null; run(n); } }; return (...a) => { if (busy) next = a; else run(a); }; };
+  const pushVol = live(() => { if (S.vol === lv && S.mute === lm) return; lv = S.vol; lm = S.mute; return sys.setVolume(lv, !!lm); });
+  const pushBr = live(() => { if (S.br === lb) return; lb = S.br; return sys.setBrightness(lb); });
 
   // Media keys.
   document.addEventListener('click', e => {
@@ -88,7 +93,7 @@
   // Close quickly when the mouse leaves the panel.
   let farT = 0;
   document.addEventListener('mousemove', e => {
-    if (S.lock || S.kb || !document.body.classList.contains('open') || document.activeElement.tagName === 'INPUT') return;
+    if (e.buttons || window.__holdOpen() || !document.body.classList.contains('open')) return;
     const r = $('#island').getBoundingClientRect();
     const dx = Math.max(r.left - e.clientX, 0, e.clientX - r.right), dy = Math.max(r.top - e.clientY, 0, e.clientY - r.bottom);
     if (Math.hypot(dx, dy) > 40) { if (!farT) farT = setTimeout(() => { farT = 0; closeP(); }, 250); }
@@ -117,19 +122,19 @@
     </div></div>`;
     const ms = $('#ms'), mu = $('#mu');
     const setM = () => { mu.textContent = S.mute ? 'Unmute' : 'Mute'; mu.classList.toggle('act', !!S.mute); ms.style.opacity = S.mute ? .4 : 1; };
-    const bindM = () => slider(ms, () => S.vol, x => { S.vol = x; S.mute = 0; setM(); });
+    const bindM = () => slider(ms, () => S.vol, x => { S.vol = x; S.mute = 0; setM(); pushVol(); });
     bindM(); setM();
     mu.onclick = () => { S.mute ^= 1; setM(); };
     $('#dn').onclick = () => { S.vol = Math.max(0, S.vol - 5); S.mute = 0; bindM(); setM(); };
     $('#up').onclick = () => { S.vol = Math.min(100, S.vol + 5); S.mute = 0; bindM(); setM(); };
     const tm = {};
-    v.querySelectorAll('.vapp .slider').forEach(s => { const a = apps[s.dataset.i], row = s.closest('.vapp'); slider(s, () => a.vol, x => { a.vol = x; row.querySelector('.vp').textContent = x + '%'; clearTimeout(tm[a.key]); tm[a.key] = setTimeout(() => sys.setSession(a.key, a.vol, a.mute ? 1 : 0), 100); }); });
+    v.querySelectorAll('.vapp .slider').forEach(s => { const a = apps[s.dataset.i], row = s.closest('.vapp'); slider(s, () => a.vol, x => { a.vol = x; row.querySelector('.vp').textContent = x + '%'; (tm[a.key] || (tm[a.key] = live((k, vv, mm) => sys.setSession(k, vv, mm))))(a.key, a.vol, a.mute ? 1 : 0); }); });
     v.querySelectorAll('.vapp .an').forEach(n => n.onclick = () => { const row = n.closest('.vapp'), a = apps[row.dataset.r]; a.mute = a.mute ? 0 : 1; row.style.opacity = a.mute ? .5 : 1; sys.setSession(a.key, a.vol, a.mute ? 1 : 0); });
     v.querySelectorAll('.item[data-f]').forEach(bt => bt.onclick = async () => { const d = (bt.dataset.f === 'o' ? outs : ins)[bt.dataset.i]; await sys.setDefault(d.id); toast(d.name); R.Volume(v); });
     if (ins.length) {
-      const mm = $('#mmu'); let t;
+      const mm = $('#mmu'); const micLive = live((x, mu) => sys.micSet(x, mu));
       const setMic = () => { mm.textContent = mc.mute ? 'Unmute' : 'Mute'; mm.classList.toggle('act', !!mc.mute); };
-      slider($('#mic'), () => mc.vol, x => { mc.vol = x; mc.mute = 0; setMic(); clearTimeout(t); t = setTimeout(() => sys.micSet(x, 0), 120); });
+      slider($('#mic'), () => mc.vol, x => { mc.vol = x; mc.mute = 0; setMic(); micLive(x, 0); });
       setMic();
       mm.onclick = () => { mc.mute = mc.mute ? 0 : 1; setMic(); sys.micSet(null, mc.mute); };
     }
@@ -351,7 +356,7 @@
   let clearT = 0;
   function stopPolls() {
     clearInterval(tOpen); tOpen = null; clearInterval(R.Stats.t); hidePrev();
-    if (S.kb) { S.kb = false; if (document.hasFocus()) sys.restoreFocus(); }
+    S.kbMouse = false; if (S.kb) { S.kb = false; if (document.hasFocus()) sys.restoreFocus(); }
     clearTimeout(clearT); clearT = setTimeout(() => { if (!isOpen()) { const v = $('#view'); if (v) v.innerHTML = ''; } }, 900);
   }
   new MutationObserver(() => { const o = isOpen(); if (o !== lastOpen) { lastOpen = o; o ? startPolls() : stopPolls(); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
@@ -359,29 +364,54 @@
   setTimeout(pollMedia, 4000);
 
   // ---- Taskbar: one icon per app, previews when an app has several windows ----
-  let pv = null, pvT = 0, pvHide = 0, pvFor = null;
-  function hidePrev() { clearTimeout(pvT); clearTimeout(pvHide); pvFor = null; if (pv) { const p = pv; pv = null; p.classList.remove('in'); setTimeout(() => p.remove(), 200); } }
+  let pv = null, pvT = 0, pvHide = 0, pvFor = null, pvBtn = null;
+  function hidePrev() { clearTimeout(pvT); clearTimeout(pvHide); pvFor = null; pvBtn = null; if (pv) { const p = pv; pv = null; p.classList.remove('in'); setTimeout(() => p.remove(), 200); } }
   const schedHide = () => { clearTimeout(pvT); clearTimeout(pvHide); pvHide = setTimeout(hidePrev, 300); };
-  async function showPrev(btn, a) {
-    hidePrev(); pvFor = a[0];
-    const wins = a[5] || [], isl = $('#island'); if (!isl || !wins.length) return;
-    const ic = a[4] ? `<img src="${a[4]}" alt="">` : '';
-    const el = document.createElement('div'); el.className = 'wprev';
-    el.innerHTML = wins.map(w => `<div class="wp" data-h="${w.h}" title="${escH(w.t || a[0])}"><div class="wpt">${ic}<b>${escH(w.t || a[0])}</b><i class="wx" role="button" aria-label="Close window" title="Close window">×</i></div><div class="wpi"><small>${w.m ? 'Minimized' : 'Loading...'}</small></div></div>`).join('');
-    isl.appendChild(el); pv = el;
-    const ir = isl.getBoundingClientRect(), br = btn.getBoundingClientRect(), er = el.getBoundingClientRect();
-    const left = Math.max(8, Math.min(br.left + br.width / 2 - er.width / 2 - ir.left, ir.width - er.width - 8));
-    el.style.left = left + 'px'; el.style.top = Math.max(8, br.top - ir.top - er.height - 10) + 'px';
-    requestAnimationFrame(() => el.classList.add('in'));
-    el.onmouseenter = () => clearTimeout(pvHide); el.onmouseleave = schedHide;
-    el.querySelectorAll('.wp').forEach(c => {
-      const h = +c.dataset.h;
-      c.onclick = () => { hidePrev(); sys.focusWin(h).then(() => setTimeout(pollApps, 400)); };
-      c.querySelector('.wx').onclick = e => { e.stopPropagation(); c.remove(); sys.closeWin(h); setTimeout(pollApps, 800); if (!el.querySelector('.wp')) hidePrev(); };
-    });
+  function placePrev() {
+    if (!pv || !pvBtn || !pvBtn.isConnected) return;
+    const isl = $('#island'), ir = isl.getBoundingClientRect(), br = pvBtn.getBoundingClientRect(), w = pv.offsetWidth, h = pv.offsetHeight;
+    pv.style.left = Math.max(8, Math.min(br.left + br.width / 2 - w / 2 - ir.left, ir.width - w - 8)) + 'px';
+    pv.style.top = Math.max(8, br.top - ir.top - h - 10) + 'px';
+  }
+  const card = (w, a) => `<div class="wp" data-h="${w.h}" title="${escH(w.t || a[0])}"><div class="wpt">${a[4] ? `<img src="${a[4]}" alt="">` : ''}<b>${escH(w.t || a[0])}</b><i class="wx" role="button" aria-label="Close window" title="Close window">×</i></div><div class="wpi"><small>${w.m ? 'Minimized' : 'Loading...'}</small></div></div>`;
+  function dropCard(c) {
+    if (!c || c.classList.contains('gone')) return;
+    const el = pv; c.classList.add('gone');
+    setTimeout(() => { c.remove(); if (pv !== el) return; if (!el.querySelector('.wp')) hidePrev(); else placePrev(); }, 180);
+  }
+  function bindCard(c) {
+    const h = +c.dataset.h;
+    c.onclick = () => { hidePrev(); sys.focusWin(h).then(() => setTimeout(pollApps, 400)); };
+    c.querySelector('.wx').onclick = e => { e.stopPropagation(); dropCard(c); sys.closeWin(h); setTimeout(pollApps, 700); };
+  }
+  async function loadThumbs(el, wins) {
     const th = await sys.winThumbs(wins.filter(w => !w.m).map(w => w.h));
     if (pv !== el) return;
     for (const t of th || []) { const c = el.querySelector(`.wp[data-h="${t.h}"] .wpi`); if (c) c.innerHTML = t.img ? `<img src="${t.img}" alt="">` : '<small>No preview</small>'; }
+  }
+  function showPrev(btn, a) {
+    hidePrev();
+    const wins = a[5] || [], isl = $('#island'); if (!isl || !wins.length) return;
+    pvFor = a[0]; pvBtn = btn;
+    const el = document.createElement('div'); el.className = 'wprev';
+    el.innerHTML = wins.map(w => card(w, a)).join('');
+    isl.appendChild(el); pv = el; placePrev();
+    requestAnimationFrame(() => el.classList.add('in'));
+    el.onmouseenter = () => clearTimeout(pvHide); el.onmouseleave = schedHide;
+    el.querySelectorAll('.wp').forEach(bindCard);
+    loadThumbs(el, wins);
+  }
+  // Keep an open preview in step with the window list (a window was closed or opened) instead of closing it.
+  function syncPrev() {
+    if (!pv || !pvFor) return;
+    const i = S.run.findIndex(r => r[0] === pvFor), btn = i >= 0 ? $('#view').querySelector(`.ta[data-i="${i}"]`) : null;
+    if (!btn) { hidePrev(); return; }
+    const a = S.run[i], hs = new Set(a[5].map(w => String(w.h)));
+    pvBtn = btn;
+    pv.querySelectorAll('.wp').forEach(c => { if (!hs.has(c.dataset.h)) dropCard(c); });
+    const fresh = a[5].filter(w => !pv.querySelector(`.wp[data-h="${w.h}"]`));
+    if (fresh.length) { const tmp = document.createElement('div'); tmp.innerHTML = fresh.map(w => card(w, a)).join(''); [...tmp.children].forEach(c => { pv.appendChild(c); bindCard(c); }); loadThumbs(pv, fresh); }
+    placePrev();
   }
   function bindTb(v) {
     v.querySelectorAll('.ta').forEach(btn => {
@@ -393,15 +423,20 @@
   }
   function paintTb() {
     const v = $('#view'); if (!v || S.tab !== 'Controls') return;
-    hidePrev();
     const html = S.run.length ? `<div class="tb">${S.run.map((a, i) => `<button class="ta ${a[6] ? 'on' : ''} ${a[5].length > 1 ? 'multi' : ''}" data-i="${i}" title="${escH(a[5].length === 1 && a[5][0].t ? a[5][0].t : a[0])}" aria-label="${escH(a[0])}"><span style="background:${a[4] ? 'transparent' : a[2]}">${a[4] ? `<img src="${a[4]}" alt="">` : escH(a[1])}</span></button>`).join('')}</div>` : '';
     const old = v.querySelector('.tb');
     if (old) { if (html) old.outerHTML = html; else old.remove(); }
     else if (html) { const md = v.querySelector('.media'); if (md) md.insertAdjacentHTML('afterend', html); }
     bindTb(v); size();
+    if (pv) syncPrev();
   }
   const _C3 = R.Controls;
-  R.Controls = v => { hidePrev(); _C3(v); paintTb(); };
+  R.Controls = v => {
+    hidePrev(); _C3(v); paintTb();
+    const vs = v.querySelector('#vol'), bs = v.querySelector('#br');
+    if (vs) { vs.addEventListener('pointerdown', () => setTimeout(pushVol, 0)); vs.addEventListener('pointermove', e => { if (e.buttons) pushVol(); }); }
+    if (bs) { bs.addEventListener('pointerdown', () => setTimeout(pushBr, 0)); bs.addEventListener('pointermove', e => { if (e.buttons) pushBr(); }); }
+  };
   const _render = render;
   render = function () { hidePrev(); return _render.apply(this, arguments); };
 
@@ -411,7 +446,7 @@
       if (!S.lock) { closeP(); return; }
       S.kb = true; S.tab = 'Search'; render(); sys.focusSelf(); return;
     }
-    S.kb = true; S.q = ''; openP('Search');
+    S.kb = true; S.kbMouse = false; S.q = ''; openP('Search');
     sys.focusSelf().then(() => { const q = $('#q'); if (q) q.focus(); });
   });
   window.addEventListener('focus', () => { if (isOpen() && S.tab === 'Search') { const q = $('#q'); if (q) q.focus(); } });

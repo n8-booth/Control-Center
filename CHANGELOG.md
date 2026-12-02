@@ -2,6 +2,14 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.4.2
+
+### Fixed
+- The panel now closes on its own when you move the mouse away from the Search tab. Before, the cursor sitting in the search box kept it open indefinitely. It now only stays open while you are actively typing (or when it is locked). A panel opened with the Windows key also starts closing normally once you have moved the mouse into it and back out.
+- App, master, microphone and brightness sliders change the volume live while you drag, instead of only after you let go.
+- The panel no longer closes if you drag a slider past its edge.
+- Closing a window from the preview animates that card away and the remaining previews slide back to center over the app icon. The preview stays open when the window list refreshes instead of disappearing.
+
 ## 0.4.1
 
 ### Changed

@@ -171,8 +171,9 @@ function startHost() {
 }
 const hostCall = (req, ms = 25000) => new Promise(res => {
   try { if (!host) startHost(); } catch (e) { log('start failed: ' + e); return res({ error: 'start failed' }); }
-  const id = ++nid; pend.set(id, r => { if (r && r.error) log('op ' + req.op + ': ' + r.error); res(r); });
-  setTimeout(() => { if (pend.delete(id)) res({ error: 'timeout' }); }, ms);
+  const id = ++nid; let to = 0;
+  pend.set(id, r => { clearTimeout(to); if (r && r.error) log('op ' + req.op + ': ' + r.error); res(r); });
+  to = setTimeout(() => { if (pend.delete(id)) res({ error: 'timeout' }); }, ms);
   try { host.stdin.write(JSON.stringify({ ...req, id }) + '\n'); } catch { pend.delete(id); res({ error: 'write failed' }); }
 });
 const unwrap = r => (r && !r.error) ? r.data : null;
