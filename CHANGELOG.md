@@ -2,6 +2,17 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.4.1
+
+### Changed
+- Redesigned calendar. The week strip uses round day markers with today highlighted in your accent color and weekends dimmed. Hovering opens a full month view with weekday headers, days from the neighboring months shown faintly, today circled, and the current week highlighted. Use the arrows to move between months, and Today to jump back.
+- Buttons and tabs fall back to the Windows system font instead of a serif font if the Rubik font can't load (for example when offline).
+- Drives show their name (for example "D: Games") and type (Local, USB, Network), and the Drives card grows to fit however many drives you have.
+
+### Fixed
+- Store and built-in Windows app icons (Settings, Calculator, Camera, Snipping Tool, Game Bar, Windows Security, Spotify, Claude and others) are now read directly from each app's package instead of through PowerShell, so they show up in Search, Pinned, Recent and on the taskbar. Apps that failed to get an icon are retried on every launch instead of being remembered as failed.
+- Drives that were missing from Stats: every drive letter (A to Z) is checked, and a slow drive such as a sleeping hard disk or a network share is no longer cut off after 1.5 seconds. It appears as soon as it answers, without holding up the others.
+
 ## 0.4.0
 
 ### Added

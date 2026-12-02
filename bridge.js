@@ -208,16 +208,17 @@
       return a;
     };
     const mk = c => `<div class="cell ${c[6]}" data-k="${c[0]}"><div class="card"><div class="row" style="justify-content:space-between"><b style="font-size:13px">${c[1]}</b><span class="big">${c[2]}</span></div><div class="bar"><i style="width:${c[3]}%"></i></div><small class="sub">${c[4]}</small><div class="more">${c[5]}</div></div></div>`;
-    const drvRows = ds => ds.map(d => `<div class="drv"><b>${escH(d.mount)}</b><div class="bar"><i style="width:${f(d.use)}%"></i></div><small>${f(d.use)}% full, ${gb(d.size - d.used)} free of ${gb(d.size)}</small></div>`).join('');
-    const drvMore = ds => ds.map(d => `<small>${escH(d.mount)} ${gb(d.used)} used of ${gb(d.size)}</small>`).join('');
-    const drvCell = ds => `<div class="cell xu wide tall" data-k="drv"><div class="card"><div class="row" style="justify-content:space-between"><b style="font-size:13px">Drives</b><small>${ds.length} drive${ds.length === 1 ? '' : 's'}</small></div><div class="drvs"></div><div class="more drmore"></div></div></div>`;
+    const drvRows = ds => ds.map(d => `<div class="drv" title="${escH(d.mount + (d.label ? ' ' + d.label : ''))}"><b>${escH(d.mount)}</b><div class="bar"><i style="width:${f(d.use)}%"></i></div><small>${d.label ? escH(d.label) + ', ' : ''}${gb(d.size - d.used)} free of ${gb(d.size)}</small></div>`).join('');
+    const drvMore = ds => ds.map(d => `<small>${escH(d.mount)} ${escH(d.label || '')}${d.kind ? ' (' + escH(d.kind) + ')' : ''}${d.fsType ? ', ' + escH(d.fsType) : ''}: ${f(d.use)}% full, ${gb(d.used)} used</small>`).join('');
+    const drvSpan = n => Math.max(2, Math.ceil((48 + n * 27) / 92));
+    const drvCell = ds => `<div class="cell xu wide" style="grid-row:span ${drvSpan(ds.length)}" data-k="drv"><div class="card"><div class="row" style="justify-content:space-between"><b style="font-size:13px">Drives</b><small>${ds.length} drive${ds.length === 1 ? '' : 's'}</small></div><div class="drvs"></div><div class="more drmore"></div></div></div>`;
     const paint = s => {
       if (S.tab !== 'Stats' || !$('#sg')) return;
-      const a = cards(s), ds = (s.drives || []).filter(d => d.size > 0), sig = a.map(c => c[0]).join() + (ds.length ? ',drv' : '');
+      const a = cards(s), ds = (s.drives || []).filter(d => d.size > 0), sig = a.map(c => c[0]).join() + (ds.length ? ',drv' + ds.length : '');
       if (sg.dataset.sig !== sig) { sg.innerHTML = a.map(mk).join('') + (ds.length ? drvCell(ds) : ''); sg.dataset.sig = sig; }
       else a.forEach(c => { const e = sg.querySelector(`[data-k="${c[0]}"]`); e.querySelector('.big').textContent = c[2]; e.querySelector('i').style.width = Math.min(100, c[3]) + '%'; e.querySelector('.sub').textContent = c[4].replace(/&amp;/g, '&'); e.querySelector('.more').innerHTML = c[5]; });
       if (ds.length) { sg.querySelector('.drvs').innerHTML = drvRows(ds); sg.querySelector('.drmore').innerHTML = drvMore(ds); }
-      SZ.Stats = [780, s.hasBattery ? 540 : 450]; size();
+      SZ.Stats = [780, (s.hasBattery ? 540 : 450) + (ds.length ? (drvSpan(ds.length) - 2) * 92 : 0)]; size();
     };
     paint({ cpu: 0, ramUsed: 0, ramTotal: 0, drives: [], dl: 0, ul: 0, hasBattery: !!S.laptop });   // layout appears instantly
     sys.statsLast().then(s => { if (s) paint(s); });                                                // last known values, also instant

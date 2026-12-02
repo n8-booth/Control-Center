@@ -63,15 +63,22 @@ let lastStats = null, cpuPrev = null, drvCache = { t: 0, v: [] };
 const cpuSnap = () => { let idle = 0, total = 0; for (const c of os.cpus()) { const t = c.times; idle += t.idle; total += t.user + t.nice + t.sys + t.idle + t.irq; } return { idle, total }; };
 cpuPrev = cpuSnap();
 const cpuPct = () => { const n = cpuSnap(), d = n.total - cpuPrev.total, i = n.idle - cpuPrev.idle; cpuPrev = n; return d > 0 ? (1 - i / d) * 100 : 0; };
+// Drives: every letter A-Z is checked in the background. A slow drive (a sleeping hard disk, a network share)
+// never blocks the others; it simply appears as soon as it answers.
+const drvState = new Map(), drvBusy = new Set(); let drvAt = 0, drvMeta = {}, drvMetaAt = 0;
+function refreshDrives() {
+  drvAt = Date.now();
+  for (let c = 65; c <= 90; c++) {
+    const mnt = String.fromCharCode(c) + ':'; if (drvBusy.has(mnt)) continue; drvBusy.add(mnt);
+    fs.promises.statfs(mnt + '\\').then(s => { const size = s.blocks * s.bsize; if (size > 0) drvState.set(mnt, { mount: mnt, size, used: size - s.bavail * s.bsize }); else drvState.delete(mnt); })
+      .catch(() => drvState.delete(mnt)).finally(() => drvBusy.delete(mnt));
+  }
+  if (Date.now() - drvMetaAt > 60000) { drvMetaAt = Date.now(); hostCall({ op: 'drvInfo' }, 20000).then(r => { if (r && !r.error && r.data) { const o = {}; for (const x of [].concat(r.data)) if (x && x.id) o[x.id.toUpperCase()] = x; drvMeta = o; } }); }
+}
 async function getDrives() {
-  if (Date.now() - drvCache.t < 5000) return drvCache.v;
-  const mnts = []; for (let c = 67; c <= 90; c++) mnts.push(String.fromCharCode(c) + ':');
-  const res = await Promise.all(mnts.map(mnt => Promise.race([
-    fs.promises.statfs(mnt + '\\').then(s => ({ mnt, s })).catch(() => null),
-    new Promise(r => setTimeout(() => r(null), 1500))])));
-  const out = [];
-  for (const x of res) { if (!x) continue; const size = x.s.blocks * x.s.bsize; if (size > 0) { const used = size - x.s.bavail * x.s.bsize; out.push({ mount: x.mnt, fsType: '', size, used, use: used / size * 100 }); } }
-  drvCache = { t: Date.now(), v: out }; return out;
+  if (Date.now() - drvAt > 4000) refreshDrives();
+  if (!drvState.size) await new Promise(r => setTimeout(r, 500));
+  return [...drvState.values()].sort((a, b) => a.mount.localeCompare(b.mount)).map(d => { const x = drvMeta[d.mount] || {}; return { mount: d.mount, label: x.label || '', kind: x.kind || '', fsType: x.fs || '', size: d.size, used: d.used, use: d.used / d.size * 100 }; });
 }
 ipcMain.handle('stats', async (e, full) => {
   const total = os.totalmem();
@@ -171,6 +178,7 @@ const hostCall = (req, ms = 25000) => new Promise(res => {
 const unwrap = r => (r && !r.error) ? r.data : null;
 async function iconFor(p) {
   if (!p) return null;
+  if (!iconCache.has(p) && /\\(WindowsApps|SystemApps)\\/i.test(p)) { try { const d = await appxIconForExe(p); if (d) iconCache.set(p, d); } catch {} }
   if (!iconCache.has(p)) { try { iconCache.set(p, (await app.getFileIcon(p, { size: 'large' })).toDataURL()); } catch { iconCache.set(p, null); } }
   return iconCache.get(p);
 }
@@ -190,13 +198,92 @@ let appIndex = [];
 const iconFile = () => path.join(app.getPath('userData'), 'icons.json');
 let iconDisk = {}; try { iconDisk = JSON.parse(fs.readFileSync(iconFile(), 'utf8')); } catch {}
 let iconSaveT = 0;
-const saveIcons = () => { clearTimeout(iconSaveT); iconSaveT = setTimeout(() => { try { const o = {}; for (const a of appIndex) { if (a.icon) o[a.id] = a.icon; else if (a.noIcon) o[a.id] = ''; } fs.writeFileSync(iconFile(), JSON.stringify(o)); } catch {} }, 4000); };
+const saveIcons = () => { clearTimeout(iconSaveT); iconSaveT = setTimeout(() => { try { const o = {}; for (const a of appIndex) { if (a.icon) o[a.id] = a.icon; } fs.writeFileSync(iconFile(), JSON.stringify(o)); } catch {} }, 4000); };
 let idxAt = 0;
 const lnkMap = new Map();
 function scanLnk(dir, depth = 0) {
   try { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory() && depth < 4) scanLnk(p, depth + 1); else if (/\.lnk$/i.test(e.name)) lnkMap.set(e.name.replace(/\.lnk$/i, '').toLowerCase(), p); } } catch {}
 }
 const expandEnv = s => String(s || '').replace(/%([^%]+)%/g, (m, v) => process.env[v] || m);
+// ---- Store / packaged app icons, read straight from the app's package (no PowerShell needed) ----
+let pkgRoots = [], pkgAt = 0;
+function loadPkgRoots() {
+  return new Promise(res => {
+    execFile('reg.exe', ['query', 'HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages', '/s', '/v', 'PackageRootFolder'], { windowsHide: true, maxBuffer: 16 << 20 }, (e, out) => {
+      const list = []; let key = null;
+      for (const line of String(out || '').split(/\r?\n/)) {
+        if (/^HKEY_/i.test(line)) key = line.trim().split('\\').pop();
+        else { const mm = line.match(/^\s+PackageRootFolder\s+REG_\w+\s+(.+?)\s*$/); if (mm && key) list.push({ full: key, root: mm[1] }); }
+      }
+      if (list.length) { pkgRoots = list; pkgAt = Date.now(); }
+      res(pkgRoots);
+    });
+  });
+}
+async function ensurePkgRoots() { if (!pkgRoots.length || Date.now() - pkgAt > 600000) await loadPkgRoots(); return pkgRoots; }
+const manCache = new Map();
+function readManifest(root) {
+  if (manCache.has(root)) return manCache.get(root);
+  let x = null; try { x = fs.readFileSync(path.join(root, 'AppxManifest.xml'), 'utf8'); } catch {}
+  manCache.set(root, x); return x;
+}
+function appBlocks(man) {
+  const out = [], re = /<Application\b([^>]*)>([\s\S]*?)<\/Application>/g; let mm;
+  while ((mm = re.exec(man))) { const id = (mm[1].match(/\bId="([^"]+)"/) || [])[1] || '', exe = (mm[1].match(/\bExecutable="([^"]+)"/) || [])[1] || ''; out.push({ id, exe, body: mm[2] }); }
+  return out;
+}
+function bestLogo(root, rel) {
+  if (!rel) return null;
+  const full = path.join(root, rel.replace(/\//g, '\\')), dir = path.dirname(full), ext = path.extname(full), stem = path.basename(full, ext).toLowerCase();
+  let names = []; try { names = fs.readdirSync(dir); } catch { return null; }
+  let best = null, bs = -1e9;
+  for (const n of names) {
+    const l = n.toLowerCase();
+    if (!l.startsWith(stem) || !/\.png$/.test(l)) continue;
+    const q = l.slice(stem.length);
+    if (q !== '.png' && !q.startsWith('.')) continue;
+    if (/contrast-|lightunplated/.test(q)) continue;
+    let s = q === '.png' ? 5 : 0;
+    if (/altform-unplated/.test(q)) s += 60;
+    const ts = q.match(/targetsize-(\d+)/); if (ts) s += 40 - Math.abs(+ts[1] - 48) / 2;
+    const sc = q.match(/scale-(\d+)/); if (sc) s += 20 - Math.abs(+sc[1] - 200) / 20;
+    if (s > bs) { bs = s; best = n; }
+  }
+  if (!best) return null;
+  try { return 'data:image/png;base64,' + fs.readFileSync(path.join(dir, best)).toString('base64'); } catch { return null; }
+}
+function logoFor(root, blk, man) {
+  const pick = re => (blk.body.match(re) || [])[1];
+  return bestLogo(root, pick(/Square44x44Logo="([^"]+)"/)) || bestLogo(root, pick(/Square150x150Logo="([^"]+)"/)) || bestLogo(root, (man.match(/<Logo>([^<]+)<\/Logo>/) || [])[1]);
+}
+async function appxIcon(aumid) {
+  const bang = aumid.indexOf('!'); if (bang < 0) return null;
+  const fam = aumid.slice(0, bang), appId = aumid.slice(bang + 1).toLowerCase(), us = fam.lastIndexOf('_'); if (us < 0) return null;
+  const name = fam.slice(0, us).toLowerCase(), pub = fam.slice(us + 1).toLowerCase();
+  const cands = (await ensurePkgRoots()).filter(p => { const f = p.full.toLowerCase(); return f.startsWith(name + '_') && f.endsWith('_' + pub); }).sort((a, b) => (b.full.includes('__') ? 1 : 0) - (a.full.includes('__') ? 1 : 0));
+  for (const c of cands) {
+    const man = readManifest(c.root); if (!man) continue;
+    const blk = appBlocks(man).find(x => x.id.toLowerCase() === appId); if (!blk) continue;
+    const d = logoFor(c.root, blk, man); if (d) return d;
+  }
+  return null;
+}
+async function appxIconForExe(p) {
+  if (!p) return null;
+  const lp = p.toLowerCase();
+  const c = (await ensurePkgRoots()).filter(x => lp.startsWith(x.root.toLowerCase() + '\\')).sort((a, b) => b.root.length - a.root.length)[0];
+  if (!c) return null;
+  const man = readManifest(c.root); if (!man) return null;
+  const rel = lp.slice(c.root.length + 1), blocks = appBlocks(man);
+  const blk = blocks.find(x => x.exe.toLowerCase().replace(/\//g, '\\') === rel) || blocks[0];
+  return blk ? logoFor(c.root, blk, man) : null;
+}
+const KF = { '{6D809377-6AF0-444B-8957-A3773F02200E}': process.env.ProgramW6432 || process.env.ProgramFiles, '{905E63B6-C1BF-494E-B29C-65B732D3D21A}': process.env.ProgramFiles, '{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}': process.env['ProgramFiles(x86)'], '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}': path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'), '{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}': path.join(process.env.SystemRoot || 'C:\\Windows', 'SysWOW64'), '{F38BF404-1D43-42F2-9305-67DE0B28FC23}': process.env.SystemRoot || 'C:\\Windows', '{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}': process.env.LOCALAPPDATA, '{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}': process.env.APPDATA, '{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}': process.env.ProgramData };
+function aumidPath(id) {
+  const mm = id.match(/^(\{[0-9A-Fa-f-]+\})\\(.+)$/);
+  if (mm) { const base = KF[mm[1].toUpperCase()]; return base ? path.join(base, mm[2]) : null; }
+  return /^[a-z]:\\/i.test(id) ? id : null;
+}
 async function appIcon(a) {
   const lnk = lnkMap.get(a.name.toLowerCase());
   if (lnk) {
@@ -209,8 +296,12 @@ async function appIcon(a) {
       }
     } catch {}
   }
+  try { const d = await appxIcon(a.id); if (d) return d; } catch (e) { log('appx icon ' + a.id + ': ' + e); }
+  const fp = aumidPath(a.id);
+  if (fp && fs.existsSync(fp)) { try { const i = await app.getFileIcon(fp, { size: 'large' }); if (!i.isEmpty()) return i.toDataURL(); } catch {} }
   { const r = await hostCall({ op: 'shellIcon', id: a.id }, 10000); if (r && r.data) return r.data; }
   if (a.id.includes('!')) { const r = await hostCall({ op: 'uwpIcon', id: a.id }, 10000); if (r && r.data) return r.data; }
+  log('no icon found for ' + a.name + ' (' + a.id + ')');
   return null;
 }
 async function ensureIcons(list) {
@@ -221,12 +312,12 @@ async function ensureIcons(list) {
 }
 async function warmIcons() { let n = 0; for (const a of appIndex) { if (!a.icon && !a.noIcon) { a.icon = await appIcon(a); if (!a.icon) a.noIcon = true; if (++n % 10 === 0) await new Promise(r => setTimeout(r, 200)); } } if (n) saveIcons(); }
 async function loadAppIndex() {
-  idxAt = Date.now();
+  idxAt = Date.now(); loadPkgRoots(); manCache.clear();
   scanLnk(path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs'));
   scanLnk(path.join(app.getPath('appData'), 'Microsoft\\Windows\\Start Menu\\Programs'));
   const r0 = await hostCall({ op: 'startapps' }); const out = r0 && !r0.error ? JSON.stringify(r0.data || []) : '[]';
   const old = new Map(appIndex.map(a => [a.id, a.icon]));
-  try { appIndex = [].concat(JSON.parse(out || '[]')).filter(a => a && a.Name && a.AppID).map(a => ({ name: a.Name, id: a.AppID, icon: old.get(a.AppID) || iconDisk[a.AppID] || null, noIcon: iconDisk[a.AppID] === '' })); } catch {}
+  try { appIndex = [].concat(JSON.parse(out || '[]')).filter(a => a && a.Name && a.AppID).map(a => ({ name: a.Name, id: a.AppID, icon: old.get(a.AppID) || iconDisk[a.AppID] || null, noIcon: false })); } catch {}
   for (const a of appIndex) {
     const lnk = lnkMap.get(a.name.toLowerCase());
     if (lnk && !a.exe) { try { a.exe = path.basename(expandEnv(shell.readShortcutLink(lnk).target)).toLowerCase(); } catch {} }

@@ -725,6 +725,11 @@ function Handle($r) {
       return @{ data = $o }
     }
     'ping' { return @{ ok = $true } }
+    'drvInfo' {
+      $o = @()
+      try { foreach ($d in @(Get-CimInstance Win32_LogicalDisk -ErrorAction Stop)) { $k = switch ([int]$d.DriveType) { 2 { 'USB' } 3 { 'Local' } 4 { 'Network' } 5 { 'Disc' } default { '' } }; $o += @{ id = $d.DeviceID; label = $d.VolumeName; fs = $d.FileSystem; kind = $k } } } catch { }
+      return @{ data = $o }
+    }
     'recent' {
       $out = @()
       try {
