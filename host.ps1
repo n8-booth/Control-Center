@@ -312,10 +312,43 @@ public static class Spi {
       RECT r; GetWindowRect(h, out r);
       if (!IsIconic(h) && ((r.R - r.L) < 50 || (r.B - r.T) < 50)) return true;
       uint pid; GetWindowThreadProcessId(h, out pid);
-      sb.Append(pid).Append('\n');
+      System.Text.StringBuilder cn = new System.Text.StringBuilder(64); GetClassName(h, cn, 64);
+      if (cn.ToString() == "ApplicationFrameWindow") {
+        uint framePid = pid; uint real = 0;
+        EnumChildWindows(h, delegate(IntPtr c, IntPtr l2) { uint cp; GetWindowThreadProcessId(c, out cp); if (cp != framePid) { real = cp; return false; } return true; }, IntPtr.Zero);
+        if (real != 0) pid = real;
+      }
+      System.Text.StringBuilder tt = new System.Text.StringBuilder(256); GetWindowText(h, tt, 256);
+      string title = tt.ToString().Replace('\t', ' ').Replace('\n', ' ').Replace('\r', ' ');
+      sb.Append(h.ToInt64()).Append('\t').Append(pid).Append('\t').Append(IsIconic(h) ? 1 : 0).Append('\t').Append(title).Append('\n');
       return true;
     }, IntPtr.Zero);
     return sb.ToString();
+  }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr p, EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, System.Text.StringBuilder s, ref int n);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] struct SPS { public byte ac; public byte flag; public byte pct; public byte saver; public int life; public int full; }
+  [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out SPS s);
+  public static void Dpi() { try { SetProcessDPIAware(); } catch { } }
+  public static string ExePath(int pid) {
+    IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return "";
+    try { System.Text.StringBuilder s = new System.Text.StringBuilder(1024); int n = s.Capacity; return QueryFullProcessImageName(h, 0, s, ref n) ? s.ToString() : ""; }
+    finally { CloseHandle(h); }
+  }
+  public static string Power() { SPS s; if (!GetSystemPowerStatus(out s)) return ""; return s.ac + "\t" + s.flag + "\t" + s.pct + "\t" + s.life; }
+  public static void CloseWin(long h) { PostMessage(new IntPtr(h), 0x10, IntPtr.Zero, IntPtr.Zero); }
+  public static int Activate(long[] hs, long last) {
+    if (hs == null || hs.Length == 0) return 0;
+    int idx = Array.IndexOf(hs, last);
+    if (idx >= 0 && hs.Length == 1) { ShowWindow(new IntPtr(hs[0]), 6); return 2; }
+    long t = idx >= 0 ? hs[(idx + 1) % hs.Length] : hs[0];
+    return Focus(new IntPtr(t)) ? 1 : 0;
   }
   [DllImport("Magnification.dll")] static extern bool MagInitialize();
   [DllImport("Magnification.dll")] static extern bool MagUninitialize();
@@ -354,6 +387,33 @@ public static class ShellIcon {
   [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHCreateItemFromParsingName(string path, IntPtr pbc, ref Guid riid, out IShellItemImageFactory f);
   [DllImport("gdi32.dll")] static extern int GetObject(IntPtr h, int cb, ref SHBITMAP bm);
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint f);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out WR r);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out WR r, int size);
+  [StructLayout(LayoutKind.Sequential)] public struct WR { public int L, T, R, B; }
+  public static string Thumb(long hv, int mw, int mh) {
+    IntPtr h = new IntPtr(hv);
+    if (IsIconic(h)) return "";
+    WR wr; if (!GetWindowRect(h, out wr)) return "";
+    int w = wr.R - wr.L, ht = wr.B - wr.T; if (w < 10 || ht < 10 || w > 16384 || ht > 16384) return "";
+    int cx = 0, cy = 0, cw = w, ch = ht; WR fr;
+    if (DwmGetWindowAttribute(h, 9, out fr, Marshal.SizeOf(typeof(WR))) == 0) {
+      cx = fr.L - wr.L; cy = fr.T - wr.T; cw = fr.R - fr.L; ch = fr.B - fr.T;
+      if (cx < 0 || cy < 0 || cw <= 0 || ch <= 0 || cx + cw > w || cy + ch > ht) { cx = 0; cy = 0; cw = w; ch = ht; }
+    }
+    using (Bitmap full = new Bitmap(w, ht, PixelFormat.Format32bppArgb)) {
+      bool ok;
+      using (Graphics g = Graphics.FromImage(full)) { IntPtr dc = g.GetHdc(); try { ok = PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); } }
+      if (!ok) return "";
+      double s = Math.Min((double)mw / cw, (double)mh / ch); if (s > 1) s = 1;
+      int tw = Math.Max(1, (int)(cw * s)), th = Math.Max(1, (int)(ch * s));
+      using (Bitmap t = new Bitmap(tw, th, PixelFormat.Format24bppRgb)) {
+        using (Graphics g2 = Graphics.FromImage(t)) { g2.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear; g2.DrawImage(full, new Rectangle(0, 0, tw, th), new Rectangle(cx, cy, cw, ch), GraphicsUnit.Pixel); }
+        using (MemoryStream ms = new MemoryStream()) { t.Save(ms, ImageFormat.Jpeg); return Convert.ToBase64String(ms.ToArray()); }
+      }
+    }
+  }
   public static string Get(string id, int sz) {
     IShellItemImageFactory f; Guid iid = new Guid("BCC18B79-BA16-442F-80C4-8A59C30C463B");
     if (SHCreateItemFromParsingName("shell:AppsFolder\\" + id, IntPtr.Zero, ref iid, out f) != 0 || f == null) return "";
@@ -376,9 +436,103 @@ public static class ShellIcon {
 }
 '@
 
-$audioErr = $null; $spiErr = $null; $shErr = $null
+$bgSrc = @'
+using System;
+using System.Runtime.InteropServices;
+public static class Bg {
+  delegate IntPtr LLProc(int n, IntPtr w, IntPtr l);
+  delegate IntPtr WndProcD(IntPtr h, uint m, IntPtr w, IntPtr l);
+  delegate void WinEvtProc(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint tid, uint time);
+  [StructLayout(LayoutKind.Sequential)] struct BMSG { public IntPtr h; public uint msg; public IntPtr w; public IntPtr l; public uint t; public int x; public int y; }
+  [StructLayout(LayoutKind.Sequential)] struct KBD { public uint vk; public uint scan; public uint flags; public uint time; public UIntPtr extra; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct WNDCLASS { public uint style; public WndProcD proc; public int cbc; public int cbw; public IntPtr inst; public IntPtr icon; public IntPtr cur; public IntPtr bg; public string menu; public string cls; }
+  [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, LLProc fn, IntPtr mod, uint tid);
+  [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int n, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetMessage(out BMSG m, IntPtr h, uint a, uint b);
+  [DllImport("user32.dll")] static extern bool TranslateMessage(ref BMSG m);
+  [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref BMSG m);
+  [DllImport("user32.dll")] static extern bool PostThreadMessage(uint tid, uint msg, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string n);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern ushort RegisterClass(ref WNDCLASS c);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(uint ex, string cls, string name, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
+  [DllImport("user32.dll")] static extern IntPtr DefWindowProc(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern bool AddClipboardFormatListener(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint a, uint b, IntPtr mod, WinEvtProc fn, uint pid, uint tid, uint flags);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  static LLProc kbProc; static WndProcD wndProc; static WinEvtProc fgProc;
+  static IntPtr kbHook = IntPtr.Zero; static uint loopTid = 0; static bool winDown = false, other = false;
+  public static long Self = 0; public static int SelfPid = 0; public static long LastFg = 0;
+  static void Emit(string ev) {
+    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o) { try { Console.Out.WriteLine("{\"event\":\"" + ev + "\"}"); Console.Out.Flush(); } catch { } });
+  }
+  static IntPtr WndProc(IntPtr h, uint m, IntPtr w, IntPtr l) { if (m == 0x031D) Emit("clip"); return DefWindowProc(h, m, w, l); }
+  static void OnFg(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint tid, uint time) {
+    if (h == IntPtr.Zero || h.ToInt64() == Self) return;
+    uint pid; GetWindowThreadProcessId(h, out pid); if (SelfPid != 0 && pid == (uint)SelfPid) return;
+    System.Text.StringBuilder cn = new System.Text.StringBuilder(64); GetClassName(h, cn, 64);
+    string c = cn.ToString(); if (c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c == "Progman" || c == "WorkerW") return;
+    LastFg = h.ToInt64();
+  }
+  static IntPtr KbCb(int n, IntPtr w, IntPtr l) {
+    if (n >= 0) {
+      KBD k = (KBD)Marshal.PtrToStructure(l, typeof(KBD));
+      if ((k.flags & 0x10) == 0) {
+        int msg = w.ToInt32(); bool down = msg == 0x100 || msg == 0x104; bool up = msg == 0x101 || msg == 0x105;
+        bool isWin = k.vk == 0x5B || k.vk == 0x5C;
+        if (isWin && down) { if (!winDown) { winDown = true; other = false; } }
+        else if (isWin && up) {
+          bool fire = winDown && !other; winDown = false;
+          if (fire) {
+            keybd_event(0xE8, 0, 0, UIntPtr.Zero); keybd_event(0xE8, 0, 2, UIntPtr.Zero);
+            keybd_event((byte)k.vk, 0, 3, UIntPtr.Zero);
+            Emit("winkey");
+            return new IntPtr(1);
+          }
+        }
+        else if (down && winDown) other = true;
+      }
+    }
+    return CallNextHookEx(kbHook, n, w, l);
+  }
+  public static string Start() {
+    if (loopTid != 0) return "";
+    string err = "";
+    System.Threading.ManualResetEvent ready = new System.Threading.ManualResetEvent(false);
+    System.Threading.Thread t = new System.Threading.Thread(delegate() {
+      try {
+        loopTid = GetCurrentThreadId();
+        wndProc = WndProc;
+        WNDCLASS wc = new WNDCLASS(); wc.proc = wndProc; wc.inst = GetModuleHandle(null); wc.cls = "CCHostMsgWnd";
+        RegisterClass(ref wc);
+        IntPtr hw = CreateWindowEx(0, "CCHostMsgWnd", "", 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, wc.inst, IntPtr.Zero);
+        if (hw == IntPtr.Zero || !AddClipboardFormatListener(hw)) err = "clipboard listener failed";
+        fgProc = OnFg;
+        SetWinEventHook(3, 3, IntPtr.Zero, fgProc, 0, 0, 0);
+      } catch (Exception e) { err = e.Message; }
+      ready.Set();
+      BMSG m;
+      while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) {
+        if (m.h == IntPtr.Zero && m.msg == 0x8001) { if (kbHook == IntPtr.Zero) { kbProc = KbCb; kbHook = SetWindowsHookEx(13, kbProc, GetModuleHandle(null), 0); } continue; }
+        if (m.h == IntPtr.Zero && m.msg == 0x8002) { if (kbHook != IntPtr.Zero) { UnhookWindowsHookEx(kbHook); kbHook = IntPtr.Zero; } winDown = false; continue; }
+        TranslateMessage(ref m); DispatchMessage(ref m);
+      }
+    });
+    t.IsBackground = true; t.Start(); ready.WaitOne(3000);
+    return err;
+  }
+  public static void Hook(bool on) { if (loopTid == 0) Start(); PostThreadMessage(loopTid, on ? 0x8001u : 0x8002u, IntPtr.Zero, IntPtr.Zero); }
+}
+'@
+
+$audioErr = $null; $spiErr = $null; $shErr = $null; $bgErr = $null
 try { Add-Type -TypeDefinition $audioSrc -Language CSharp } catch { $audioErr = $_.Exception.Message }
 try { Add-Type -TypeDefinition $spiSrc -Language CSharp } catch { $spiErr = $_.Exception.Message }
+try { Add-Type -TypeDefinition $bgSrc -Language CSharp } catch { $bgErr = $_.Exception.Message }
+try { [Spi]::Dpi() } catch { }
 try { Add-Type -TypeDefinition $shSrc -Language CSharp -ReferencedAssemblies System.Drawing } catch { $shErr = $_.Exception.Message }
 
 $script:pinfo = @{}
@@ -400,7 +554,7 @@ function Toggle($n, $exe, $on) {
   else { Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force }
 }
 
-$script:netPrev = @{}; $script:netT = $null; $script:gpuH = @{}; $script:gpuT = $null; $script:gpuName = $null
+$script:pc = @{}; $script:skipNames = @('TextInputHost','ApplicationFrameHost','Control Centre','electron','SearchHost','StartMenuExperienceHost','ShellExperienceHost','LockApp'); $script:netPrev = @{}; $script:netT = $null; $script:gpuH = @{}; $script:gpuT = $null; $script:gpuName = $null
 $script:bh = $null; $script:bhT = $null; $script:tmp = $null; $script:tmpT = $null; $script:radioOk = $false; $script:smtc = $null
 
 function Radios {
@@ -531,21 +685,46 @@ function Handle($r) {
     'focus' { if ($spiErr) { return @{ error = $spiErr } }; $h = [Spi]::FindWin([uint32]$r.pid); if ($h -eq [IntPtr]::Zero) { $q = Get-Process -Id ([int]$r.pid) -ErrorAction Stop; $h = $q.MainWindowHandle }; $ok = [Spi]::Focus($h); return @{ ok = $ok } }
     'wins' {
       if ($spiErr) { return @{ error = $spiErr } }
-      $self = [int]$r.self; $seen = @{}; $l = @()
+      $self = [int]$r.self; $l = @(); $seen = @{}
       foreach ($line in [Spi]::ListWins().Split("`n", [StringSplitOptions]::RemoveEmptyEntries)) {
-        $wp = [int]$line; if ($wp -eq $self -or $seen.ContainsKey($wp)) { continue }
+        $f = $line.Split([char[]]"`t", 4); $wp = [int]$f[1]
+        if ($wp -eq $self) { continue }
         $seen[$wp] = $true
-        try {
-          $q = Get-Process -Id $wp -ErrorAction Stop
-          if ($q.ProcessName -in 'TextInputHost','ApplicationFrameHost','Control Centre','electron','SearchHost','StartMenuExperienceHost','ShellExperienceHost','LockApp') { continue }
-          $pp = $null; try { $pp = $q.Path } catch { }
-          $st = 0; try { $st = $q.StartTime.Ticks } catch { }
-          $l += @{ id = $wp; name = $q.ProcessName; path = $pp; st = $st }
-        } catch { }
+        if (-not $script:pc.ContainsKey($wp)) {
+          $info = $null
+          try {
+            $q = [System.Diagnostics.Process]::GetProcessById($wp); $st = 0; try { $st = $q.StartTime.Ticks } catch { }
+            $ep = [Spi]::ExePath($wp); if (-not $ep) { $ep = $null }
+            $info = @{ name = $q.ProcessName; path = $ep; st = $st }
+          } catch { }
+          $script:pc[$wp] = $info
+        }
+        $i = $script:pc[$wp]
+        if (-not $i -or $script:skipNames -contains $i.name) { continue }
+        $t = ''; if ($f.Length -gt 3) { $t = $f[3] }
+        $l += @{ h = [long]$f[0]; id = $wp; name = $i.name; path = $i.path; st = $i.st; m = ($f[2] -eq '1'); t = $t }
       }
-      $l = @($l | Sort-Object { $_.st } | Select-Object -First 14)
-      return @{ data = $l }
+      foreach ($k in @($script:pc.Keys)) { if (-not $seen.ContainsKey($k)) { $script:pc.Remove($k) } }
+      $fg = 0; if (-not $bgErr) { $fg = [Bg]::LastFg }; return @{ data = $l; fg = $fg }
     }
+    'events' {
+      if ($bgErr) { return @{ error = ('events: ' + $bgErr) } }
+      [Bg]::Self = [long]$r.self; [Bg]::SelfPid = [int]$r.pid
+      $e = [Bg]::Start(); if ($e) { return @{ error = $e } }
+      return @{ ok = $true }
+    }
+    'winkey' { if ($bgErr) { return @{ error = ('winkey: ' + $bgErr) } }; [Bg]::Hook([bool]$r.on); return @{ ok = $true } }
+    'activate' { if ($spiErr) { return @{ error = $spiErr } }; $hs = [long[]]@($r.hs); $lf = 0; if (-not $bgErr) { $lf = [Bg]::LastFg }; return @{ data = [Spi]::Activate($hs, $lf) } }
+    'focusHwnd' { if ($spiErr) { return @{ error = $spiErr } }; return @{ data = [Spi]::Focus([IntPtr][long]$r.h) } }
+    'closeWin' { if ($spiErr) { return @{ error = $spiErr } }; [Spi]::CloseWin([long]$r.h); return @{ ok = $true } }
+    'restoreFg' { if ($spiErr -or $bgErr) { return @{ error = 'unavailable' } }; $h = [Bg]::LastFg; if ($h -ne 0) { [void][Spi]::Focus([IntPtr]$h) }; return @{ ok = $true } }
+    'thumbs' {
+      if ($shErr) { return @{ error = ('thumbs: ' + $shErr) } }
+      $o = @()
+      foreach ($h in @($r.hs)) { $img = $null; try { $b = [ShellIcon]::Thumb([long]$h, 280, 170); if ($b) { $img = 'data:image/jpeg;base64,' + $b } } catch { }; $o += @{ h = [long]$h; img = $img } }
+      return @{ data = $o }
+    }
+    'ping' { return @{ ok = $true } }
     'recent' {
       $out = @()
       try {
@@ -600,28 +779,34 @@ function Handle($r) {
     'hw' {
       $o = @{}
       try {
-        $b = Get-CimInstance Win32_Battery -ErrorAction Stop | Select-Object -First 1
-        if ($b) {
-          $st = [int]$b.BatteryStatus; $run = [int]$b.EstimatedRunTime; if ($run -gt 100000) { $run = $null }
-          $o.bat = @{ pct = [int]$b.EstimatedChargeRemaining; ac = (@(2,3,6,7,8,9,11) -contains $st); charging = (@(6,7,8,9) -contains $st); run = $run }
-          if (-not $script:bhT -or ([DateTime]::UtcNow - $script:bhT).TotalMinutes -gt 10) {
-            $script:bhT = [DateTime]::UtcNow; $script:bh = $null
-            try {
-              $full = (Get-CimInstance -Namespace root/WMI -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1).FullChargedCapacity
-              $des = (Get-CimInstance -Namespace root/WMI -ClassName BatteryStaticData -ErrorAction Stop | Select-Object -First 1).DesignedCapacity
-              $cyc = $null; try { $cyc = (Get-CimInstance -Namespace root/WMI -ClassName BatteryCycleCount -ErrorAction Stop | Select-Object -First 1).CycleCount } catch { }
-              if ($full -and $des) { $script:bh = @{ health = [Math]::Round($full / $des * 100); cycles = $cyc } }
-            } catch { }
+        $pw = [Spi]::Power()
+        if ($pw) {
+          $f = $pw.Split("`t"); $flag = [int]$f[1]; $pct = [int]$f[2]
+          if ((($flag -band 128) -eq 0) -and $flag -ne 255 -and $pct -ne 255) {
+            $life = [int]$f[3]; $run = $null; if ($life -gt 0) { $run = [int]($life / 60) }
+            $o.bat = @{ pct = $pct; ac = ($f[0] -eq '1'); charging = (($flag -band 8) -ne 0); run = $run }
+            if (-not $script:bhT -or ([DateTime]::UtcNow - $script:bhT).TotalMinutes -gt 10) {
+              $script:bhT = [DateTime]::UtcNow; $script:bh = $null
+              try {
+                $full = (Get-CimInstance -Namespace root/WMI -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1).FullChargedCapacity
+                $des = (Get-CimInstance -Namespace root/WMI -ClassName BatteryStaticData -ErrorAction Stop | Select-Object -First 1).DesignedCapacity
+                $cyc = $null; try { $cyc = (Get-CimInstance -Namespace root/WMI -ClassName BatteryCycleCount -ErrorAction Stop | Select-Object -First 1).CycleCount } catch { }
+                if ($full -and $des) { $script:bh = @{ health = [Math]::Round($full / $des * 100); cycles = $cyc } }
+              } catch { }
+            }
+            if ($script:bh) { $o.bat.health = $script:bh.health; $o.bat.cycles = $script:bh.cycles }
           }
-          if ($script:bh) { $o.bat.health = $script:bh.health; $o.bat.cycles = $script:bh.cycles }
         }
       } catch { }
       if ($r.full) {
         try {
           $now = [DateTime]::UtcNow; $dt = 0.0; if ($script:netT) { $dt = ($now - $script:netT).TotalSeconds }
           $best = $null; $bd = -1.0; $cur = @{}; $rxm = 0.0; $txm = 0.0
-          foreach ($a in @(Get-NetAdapterStatistics -ErrorAction Stop)) {
-            $rb = [double]$a.ReceivedBytes; $sb = [double]$a.SentBytes
+          $first = $null
+          foreach ($a in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            if ("$($a.OperationalStatus)" -ne 'Up' -or "$($a.NetworkInterfaceType)" -in 'Loopback','Tunnel') { continue }
+            if (-not $first) { $first = $a.Name }
+            $s2 = $a.GetIPv4Statistics(); $rb = [double]$s2.BytesReceived; $sb = [double]$s2.BytesSent
             $cur[$a.Name] = @($rb, $sb)
             if ($script:netPrev.ContainsKey($a.Name) -and $dt -gt 0.2) {
               $drx = ($rb - $script:netPrev[$a.Name][0]) * 8 / 1e6 / $dt
@@ -629,7 +814,7 @@ function Handle($r) {
               if (($drx + $dtx) -gt $bd) { $bd = $drx + $dtx; $best = $a.Name; $rxm = $drx; $txm = $dtx }
             }
           }
-          if (-not $best) { $fa = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1; if ($fa) { $best = $fa.Name } }
+          if (-not $best) { $best = $first }
           $script:netPrev = $cur; $script:netT = $now
           $o.net = @{ rx = [Math]::Max(0, $rxm); tx = [Math]::Max(0, $txm); iface = $best }
         } catch { }

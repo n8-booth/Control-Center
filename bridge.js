@@ -11,7 +11,7 @@
   const setIg = v => { if (v !== ig) { ig = v; sys.ignoreMouse(v); } };
   setIg(true);
   document.addEventListener('mousemove', e => setIg(!e.target.closest('#island,#dock,.pop,#toast')));
-  document.documentElement.addEventListener('mouseleave', () => { setIg(true); if (!S.lock) setTimeout(() => closeP(), 250); });
+  document.documentElement.addEventListener('mouseleave', () => { setIg(true); if (!S.lock && !S.kb) setTimeout(() => { if (!S.kb) closeP(); }, 250); });
   sys.onToggle(() => document.body.classList.contains('open') ? closeP() : openP());
 
   // Volume and brightness: push page state to Windows.
@@ -59,16 +59,16 @@
 
   // Running apps on the Controls taskbar.
   const pal = ['#ff8f5e', '#f2a93b', '#a9d3ff', '#c9e07a', '#9ee0c9', '#f4a6c0', '#b9a6f4'];
+  let appSig = '';
   async function pollApps() {
-    const a = await sys.apps();
-    const run = a.slice(0, 8).map(x => [x.name, x.name[0].toUpperCase(), pal[x.pid % pal.length], x.pid, x.icon]);
-    if (JSON.stringify(run) !== JSON.stringify(S.run)) {
-      S.run = run; S.act = -1;
-      if (S.tab === 'Controls' && document.body.classList.contains('open')) R.Controls($('#view'));
-    }
+    const a = await sys.apps(); if (!a) return;
+    const run = a.slice(0, 14).map(x => [x.name, (x.name[0] || '?').toUpperCase(), pal[x.pid % pal.length], x.pid, x.icon, x.wins || [], !!x.active]);
+    const sig = run.map(r => r[0] + ':' + r[5].map(w => w.h + (w.m ? 'm' : '')).join(',') + (r[6] ? '*' : '') + (r[4] ? 'i' : '')).join('|');
+    S.run = run;
+    if (sig === appSig) return;
+    appSig = sig;
+    if (S.tab === 'Controls' && document.body.classList.contains('open')) paintTb();
   }
-  const _C = R.Controls;
-  R.Controls = v => { _C(v); v.querySelectorAll('.ta').forEach((b, i) => b.addEventListener('click', () => S.run[i] && sys.focusApp(S.run[i][3]))); };
 
   // Real now-playing info. With nothing playing, the hover popup shows time, date and weather.
   async function pollMedia() {
@@ -88,7 +88,7 @@
   // Close quickly when the mouse leaves the panel.
   let farT = 0;
   document.addEventListener('mousemove', e => {
-    if (S.lock || !document.body.classList.contains('open') || document.activeElement.tagName === 'INPUT') return;
+    if (S.lock || S.kb || !document.body.classList.contains('open') || document.activeElement.tagName === 'INPUT') return;
     const r = $('#island').getBoundingClientRect();
     const dx = Math.max(r.left - e.clientX, 0, e.clientX - r.right), dy = Math.max(r.top - e.clientY, 0, e.clientY - r.bottom);
     if (Math.hypot(dx, dy) > 40) { if (!farT) farT = setTimeout(() => { farT = 0; closeP(); }, 250); }
@@ -176,7 +176,7 @@
       if (S.tab === 'Today' && document.body.classList.contains('open')) R.Today($('#view'));
     }
   }
-  setTimeout(checkNotes, 6000); setInterval(checkNotes, 120000);
+  setTimeout(checkNotes, 6000); setInterval(checkNotes, 300000);
 
   // ---- Real weather ----
   async function loadWeather() {
@@ -185,7 +185,7 @@
     syncMini();
     if (S.tab === 'Today' && document.body.classList.contains('open')) R.Today($('#view'));
   }
-  setTimeout(loadWeather, 3000); setInterval(loadWeather, 900000);
+  setTimeout(loadWeather, 3000); setInterval(loadWeather, 1800000);
 
   // ---- Stats: real numbers; hover a card to see what is using it ----
   const _St = R.Stats;
@@ -224,7 +224,7 @@
     const tick = async () => { if (S.tab === 'Stats') paint(await sys.stats(true)); };
     const topPoll = async () => { if (S.tab === 'Stats') { const t = await sys.statsTop(); if (t) top = t; } };
     let n = 0; tick(); topPoll();
-    R.Stats.t = setInterval(() => { tick(); if (++n % 2 === 0) topPoll(); }, 1500);
+    R.Stats.t = setInterval(() => { tick(); if (++n % 3 === 0) topPoll(); }, 1500);
     $('#un').onclick = () => { S.f ^= 1; $('#un').textContent = S.f ? '\u00b0F' : '\u00b0C'; tick(); };
     $('#tm').onclick = () => sys.launch('Task Manager');
   };
@@ -232,7 +232,7 @@
   // ---- Shelf: copied items, downloads and held files as squares you can drag out ----
   let shelfDraw = null, dragging = false;
   const refreshShelf = () => { if (shelfDraw && S.tab === 'Shelf' && !dragging && document.body.classList.contains('open')) shelfDraw(); };
-  sys.onShelf(refreshShelf); setInterval(refreshShelf, 5000);
+  sys.onShelf(refreshShelf);
   document.addEventListener('dragend', () => { dragging = false; });
   const KL = { clip: 'Copied', dl: 'Download', held: 'Held' };
   ingest = function (dt) {
@@ -270,14 +270,14 @@
   R.Search = v => {
     v.innerHTML = '<input id="q" placeholder="Search apps, settings and the web" autocomplete="off"><div id="res" style="margin-top:14px"></div>';
     const qi = $('#q'), res = $('#res'); qi.value = S.q; let list = [], seq = 0; const byId = {};
-    const launch = a => { sys.launchApp(a.id); if (!S.lock) closeP(); };
+    const launch = a => { sys.launchApp(a.id); S.kb = false; if (!S.lock) closeP(); };
     const icon = (a, cls) => a.icon ? `<img src="${a.icon}" alt="">` : `<span class="ai">${escH((a.name || '?')[0])}</span>`;
     const tile = (a, pinned) => `<div class="at" data-id="${escH(a.id)}"><button class="atb" title="${escH(a.name)}">${icon(a)}<span class="al">${escH(a.name)}</span></button><i class="pn ${pinned ? 'on' : ''}" role="button" aria-label="${pinned ? 'Unpin' : 'Pin'}" title="${pinned ? 'Unpin' : 'Pin'}">${PIN}</i></div>`;
     const toggle = async a => { const on = !(await sys.appsState()).pins.some(p => p.id === a.id); await sys.appsPin(a.id, on); toast((on ? 'Pinned ' : 'Unpinned ') + a.name); draw(); };
     const go = it => {
       if (it.k === 'Setting') sys.launch('settings:' + it.id); else if (it.k === 'Cmd') sys.launch(it.n);
       else window.open('https://www.google.com/search?q=' + encodeURIComponent(S.q.trim()), '_blank');
-      if (!S.lock) closeP();
+      S.kb = false; if (!S.lock) closeP();
     };
     const draw = async () => {
       const q = S.q.trim(), ql = q.toLowerCase(), my = ++seq, st = await sys.appsState();
@@ -344,13 +344,75 @@
   const refreshVolume = () => sys.getVolume().then(x => { if (S.vol === lv && S.mute === lm) { lv = S.vol = x.vol; lm = S.mute = x.muted ? 1 : 0; } });
   function startPolls() {
     if (tOpen) return;
-    clearInterval(tMed); tMed = null;
     refreshVolume(); pollMedia();
-    tOpen = setInterval(() => { syncSys(); tk++; if (tk % 7 === 0) pollMedia(); if (tk % 10 === 0 && S.tab === 'Controls') pollApps(); }, 300);
+    tOpen = setInterval(() => { syncSys(); tk++; if (tk % 7 === 0) pollMedia(); if (tk % 10 === 0 && S.tab === 'Controls') pollApps(); if (tk % 17 === 0) refreshShelf(); }, 300);
   }
-  function stopPolls() { clearInterval(tOpen); tOpen = null; if (!tMed) tMed = setInterval(pollMedia, 20000); }
-  stopPolls();
+  let clearT = 0;
+  function stopPolls() {
+    clearInterval(tOpen); tOpen = null; clearInterval(R.Stats.t); hidePrev();
+    if (S.kb) { S.kb = false; if (document.hasFocus()) sys.restoreFocus(); }
+    clearTimeout(clearT); clearT = setTimeout(() => { if (!isOpen()) { const v = $('#view'); if (v) v.innerHTML = ''; } }, 900);
+  }
   new MutationObserver(() => { const o = isOpen(); if (o !== lastOpen) { lastOpen = o; o ? startPolls() : stopPolls(); } }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   $('#dock').addEventListener('mouseenter', pollMedia);
   setTimeout(pollMedia, 4000);
+
+  // ---- Taskbar: one icon per app, previews when an app has several windows ----
+  let pv = null, pvT = 0, pvHide = 0, pvFor = null;
+  function hidePrev() { clearTimeout(pvT); clearTimeout(pvHide); pvFor = null; if (pv) { const p = pv; pv = null; p.classList.remove('in'); setTimeout(() => p.remove(), 200); } }
+  const schedHide = () => { clearTimeout(pvT); clearTimeout(pvHide); pvHide = setTimeout(hidePrev, 300); };
+  async function showPrev(btn, a) {
+    hidePrev(); pvFor = a[0];
+    const wins = a[5] || [], isl = $('#island'); if (!isl || !wins.length) return;
+    const ic = a[4] ? `<img src="${a[4]}" alt="">` : '';
+    const el = document.createElement('div'); el.className = 'wprev';
+    el.innerHTML = wins.map(w => `<div class="wp" data-h="${w.h}" title="${escH(w.t || a[0])}"><div class="wpt">${ic}<b>${escH(w.t || a[0])}</b><i class="wx" role="button" aria-label="Close window" title="Close window">×</i></div><div class="wpi"><small>${w.m ? 'Minimized' : 'Loading...'}</small></div></div>`).join('');
+    isl.appendChild(el); pv = el;
+    const ir = isl.getBoundingClientRect(), br = btn.getBoundingClientRect(), er = el.getBoundingClientRect();
+    const left = Math.max(8, Math.min(br.left + br.width / 2 - er.width / 2 - ir.left, ir.width - er.width - 8));
+    el.style.left = left + 'px'; el.style.top = Math.max(8, br.top - ir.top - er.height - 10) + 'px';
+    requestAnimationFrame(() => el.classList.add('in'));
+    el.onmouseenter = () => clearTimeout(pvHide); el.onmouseleave = schedHide;
+    el.querySelectorAll('.wp').forEach(c => {
+      const h = +c.dataset.h;
+      c.onclick = () => { hidePrev(); sys.focusWin(h).then(() => setTimeout(pollApps, 400)); };
+      c.querySelector('.wx').onclick = e => { e.stopPropagation(); c.remove(); sys.closeWin(h); setTimeout(pollApps, 800); if (!el.querySelector('.wp')) hidePrev(); };
+    });
+    const th = await sys.winThumbs(wins.filter(w => !w.m).map(w => w.h));
+    if (pv !== el) return;
+    for (const t of th || []) { const c = el.querySelector(`.wp[data-h="${t.h}"] .wpi`); if (c) c.innerHTML = t.img ? `<img src="${t.img}" alt="">` : '<small>No preview</small>'; }
+  }
+  function bindTb(v) {
+    v.querySelectorAll('.ta').forEach(btn => {
+      const a = S.run[+btn.dataset.i]; if (!a) return;
+      btn.onclick = e => { e.stopPropagation(); hidePrev(); sys.activate(a[5].map(w => w.h)).then(() => setTimeout(pollApps, 400)); };
+      btn.onmouseenter = () => { clearTimeout(pvHide); clearTimeout(pvT); if (a[5].length > 1) { if (pvFor !== a[0]) pvT = setTimeout(() => showPrev(btn, a), 350); } else if (pv) schedHide(); };
+      btn.onmouseleave = () => { clearTimeout(pvT); if (pv) schedHide(); };
+    });
+  }
+  function paintTb() {
+    const v = $('#view'); if (!v || S.tab !== 'Controls') return;
+    hidePrev();
+    const html = S.run.length ? `<div class="tb">${S.run.map((a, i) => `<button class="ta ${a[6] ? 'on' : ''} ${a[5].length > 1 ? 'multi' : ''}" data-i="${i}" title="${escH(a[5].length === 1 && a[5][0].t ? a[5][0].t : a[0])}" aria-label="${escH(a[0])}"><span style="background:${a[4] ? 'transparent' : a[2]}">${a[4] ? `<img src="${a[4]}" alt="">` : escH(a[1])}</span></button>`).join('')}</div>` : '';
+    const old = v.querySelector('.tb');
+    if (old) { if (html) old.outerHTML = html; else old.remove(); }
+    else if (html) { const md = v.querySelector('.media'); if (md) md.insertAdjacentHTML('afterend', html); }
+    bindTb(v); size();
+  }
+  const _C3 = R.Controls;
+  R.Controls = v => { hidePrev(); _C3(v); paintTb(); };
+  const _render = render;
+  render = function () { hidePrev(); return _render.apply(this, arguments); };
+
+  // ---- Windows key: open straight to Search (or close) ----
+  sys.onWinKey(() => {
+    if (isOpen()) {
+      if (!S.lock) { closeP(); return; }
+      S.kb = true; S.tab = 'Search'; render(); sys.focusSelf(); return;
+    }
+    S.kb = true; S.q = ''; openP('Search');
+    sys.focusSelf().then(() => { const q = $('#q'); if (q) q.focus(); });
+  });
+  window.addEventListener('focus', () => { if (isOpen() && S.tab === 'Search') { const q = $('#q'); if (q) q.focus(); } });
+  window.addEventListener('blur', () => { if (S.kb && isOpen() && !S.lock) { S.kb = false; closeP(); } });
 })();

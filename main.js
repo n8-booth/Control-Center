@@ -33,7 +33,7 @@ app.whenReady().then(() => {
   win = new BrowserWindow({
     width: W, height: H, frame: false, transparent: true, resizable: false,
     skipTaskbar: true, hasShadow: false, show: false,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, spellcheck: false }
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   place();
@@ -63,18 +63,19 @@ let lastStats = null, cpuPrev = null, drvCache = { t: 0, v: [] };
 const cpuSnap = () => { let idle = 0, total = 0; for (const c of os.cpus()) { const t = c.times; idle += t.idle; total += t.user + t.nice + t.sys + t.idle + t.irq; } return { idle, total }; };
 cpuPrev = cpuSnap();
 const cpuPct = () => { const n = cpuSnap(), d = n.total - cpuPrev.total, i = n.idle - cpuPrev.idle; cpuPrev = n; return d > 0 ? (1 - i / d) * 100 : 0; };
-function getDrives() {
+async function getDrives() {
   if (Date.now() - drvCache.t < 5000) return drvCache.v;
+  const mnts = []; for (let c = 67; c <= 90; c++) mnts.push(String.fromCharCode(c) + ':');
+  const res = await Promise.all(mnts.map(mnt => Promise.race([
+    fs.promises.statfs(mnt + '\\').then(s => ({ mnt, s })).catch(() => null),
+    new Promise(r => setTimeout(() => r(null), 1500))])));
   const out = [];
-  for (let c = 65; c <= 90; c++) {
-    const mnt = String.fromCharCode(c) + ':';
-    try { const s = fs.statfsSync(mnt + '\\'); const size = s.blocks * s.bsize; if (size > 0) { const used = size - s.bavail * s.bsize; out.push({ mount: mnt, fsType: '', size, used, use: used / size * 100 }); } } catch {}
-  }
+  for (const x of res) { if (!x) continue; const size = x.s.blocks * x.s.bsize; if (size > 0) { const used = size - x.s.bavail * x.s.bsize; out.push({ mount: x.mnt, fsType: '', size, used, use: used / size * 100 }); } }
   drvCache = { t: Date.now(), v: out }; return out;
 }
 ipcMain.handle('stats', async (e, full) => {
   const total = os.totalmem();
-  const base = { cpu: cpuPct(), ramUsed: (total - os.freemem()) / 1e9, ramTotal: total / 1e9, drives: getDrives() };
+  const base = { cpu: cpuPct(), ramUsed: (total - os.freemem()) / 1e9, ramTotal: total / 1e9, drives: await getDrives() };
   const hw = unwrap(await hostCall({ op: 'hw', full: !!full })) || {};
   const b = hw.bat, n = hw.net || {};
   const out = { ...base, cpuT: hw.temp ?? null, gpu: hw.gpu ?? null, gpuT: null, gpuName: hw.gpuName || null, vramTotal: null, vramUsed: null,
@@ -123,11 +124,19 @@ const VK = { playpause: 179, next: 176, prev: 177 };
 ipcMain.handle('media', (e, k) => VK[k] ? hostCall({ op: 'mediaKey', key: VK[k] }) : null);
 
 const iconCache = new Map();
+let knownH = new Set();
 ipcMain.handle('apps', async () => {
   const r = await hostCall({ op: 'wins', self: process.pid });
-  const list = (r && !r.error && r.data) || [], seen = new Set(), res = [];
-  for (const p of list) { if (seen.has(p.name)) continue; seen.add(p.name); res.push({ pid: p.id, name: p.name, icon: await iconFor(p.path) }); }
-  return res;
+  const list = (r && !r.error && r.data) || [], fg = r && r.fg, by = new Map();
+  for (const w of [].concat(list)) {
+    let g = by.get(w.name);
+    if (!g) { g = { pid: w.id, name: w.name, path: w.path, st: w.st || 0, wins: [] }; by.set(w.name, g); }
+    g.wins.push({ h: w.h, t: w.t || '', m: !!w.m });
+  }
+  const res = [...by.values()].sort((a, b) => a.st - b.st).slice(0, 14);
+  knownH = new Set(res.flatMap(g => g.wins.map(w => w.h)));
+  for (const g of res) g.icon = await iconFor(g.path);
+  return res.map(g => ({ pid: g.pid, name: g.name, icon: g.icon, wins: g.wins, active: !!fg && g.wins.some(w => w.h === fg) }));
 });
 
 ipcMain.handle('nowplaying', async (e, have) => unwrap(await hostCall({ op: 'media', have: String(have || '') })));
@@ -146,11 +155,12 @@ function startHost() {
     hostBuf += d; let i;
     while ((i = hostBuf.indexOf('\n')) >= 0) {
       const line = hostBuf.slice(0, i).trim(); hostBuf = hostBuf.slice(i + 1); if (!line) continue;
-      try { const r = JSON.parse(line); const cb = pend.get(r.id); if (cb) { pend.delete(r.id); cb(r); } } catch { log('bad line: ' + line.slice(0, 200)); }
+      try { const r = JSON.parse(line); if (r.event) { hostEvent(r.event); continue; } const cb = pend.get(r.id); if (cb) { pend.delete(r.id); cb(r); } } catch { log('bad line: ' + line.slice(0, 200)); }
     }
   });
   host.stderr.on('data', d => log('stderr: ' + d));
-  host.on('exit', () => { host = null; for (const cb of pend.values()) cb({ error: 'host exited' }); pend.clear(); });
+  host.on('exit', () => { host = null; for (const cb of pend.values()) cb({ error: 'host exited' }); pend.clear(); if (winKeyOn) setTimeout(() => { if (!host) hostCall({ op: 'ping' }); }, 3000); });
+  setImmediate(initEvents);
 }
 const hostCall = (req, ms = 25000) => new Promise(res => {
   try { if (!host) startHost(); } catch (e) { log('start failed: ' + e); return res({ error: 'start failed' }); }
@@ -177,6 +187,11 @@ ipcMain.handle('acc:set', (e, k, on) => hostCall({ op: 'accSet', key: String(k),
 
 // ---- App search: every Start menu app, including Store apps ----
 let appIndex = [];
+const iconFile = () => path.join(app.getPath('userData'), 'icons.json');
+let iconDisk = {}; try { iconDisk = JSON.parse(fs.readFileSync(iconFile(), 'utf8')); } catch {}
+let iconSaveT = 0;
+const saveIcons = () => { clearTimeout(iconSaveT); iconSaveT = setTimeout(() => { try { const o = {}; for (const a of appIndex) { if (a.icon) o[a.id] = a.icon; else if (a.noIcon) o[a.id] = ''; } fs.writeFileSync(iconFile(), JSON.stringify(o)); } catch {} }, 4000); };
+let idxAt = 0;
 const lnkMap = new Map();
 function scanLnk(dir, depth = 0) {
   try { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory() && depth < 4) scanLnk(p, depth + 1); else if (/\.lnk$/i.test(e.name)) lnkMap.set(e.name.replace(/\.lnk$/i, '').toLowerCase(), p); } } catch {}
@@ -199,23 +214,27 @@ async function appIcon(a) {
   return null;
 }
 async function ensureIcons(list) {
-  const work = Promise.all(list.filter(a => a && !a.icon).map(async a => { try { a.icon = await appIcon(a); } catch {} }));
+  const todo = list.filter(a => a && !a.icon && !a.noIcon);
+  if (!todo.length) return;
+  const work = Promise.all(todo.map(async a => { try { a.icon = await appIcon(a); if (!a.icon) a.noIcon = true; } catch {} })).then(saveIcons);
   await Promise.race([work, new Promise(r => setTimeout(r, 4000))]);
 }
-async function warmIcons() { for (const a of appIndex) { if (!a.icon) a.icon = await appIcon(a); } }
+async function warmIcons() { let n = 0; for (const a of appIndex) { if (!a.icon && !a.noIcon) { a.icon = await appIcon(a); if (!a.icon) a.noIcon = true; if (++n % 10 === 0) await new Promise(r => setTimeout(r, 200)); } } if (n) saveIcons(); }
 async function loadAppIndex() {
+  idxAt = Date.now();
   scanLnk(path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs'));
   scanLnk(path.join(app.getPath('appData'), 'Microsoft\\Windows\\Start Menu\\Programs'));
   const r0 = await hostCall({ op: 'startapps' }); const out = r0 && !r0.error ? JSON.stringify(r0.data || []) : '[]';
   const old = new Map(appIndex.map(a => [a.id, a.icon]));
-  try { appIndex = [].concat(JSON.parse(out || '[]')).filter(a => a && a.Name && a.AppID).map(a => ({ name: a.Name, id: a.AppID, icon: old.get(a.AppID) || null })); } catch {}
+  try { appIndex = [].concat(JSON.parse(out || '[]')).filter(a => a && a.Name && a.AppID).map(a => ({ name: a.Name, id: a.AppID, icon: old.get(a.AppID) || iconDisk[a.AppID] || null, noIcon: iconDisk[a.AppID] === '' })); } catch {}
   for (const a of appIndex) {
     const lnk = lnkMap.get(a.name.toLowerCase());
     if (lnk && !a.exe) { try { a.exe = path.basename(expandEnv(shell.readShortcutLink(lnk).target)).toLowerCase(); } catch {} }
   }
-  warmIcons();
+  setTimeout(warmIcons, 20000);
 }
-app.whenReady().then(() => { setTimeout(loadAppIndex, 5000); setInterval(loadAppIndex, 1800000); });
+app.whenReady().then(() => { setTimeout(loadAppIndex, 5000); });
+const freshenIndex = () => { if (idxAt && Date.now() - idxAt > 1200000) loadAppIndex(); };
 ipcMain.handle('apps:search', async (e, q) => {
   q = String(q || '').trim().toLowerCase();
   if (!appIndex.length) return null;
@@ -263,6 +282,7 @@ function recentIds() {
   return [...score.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0]).slice(0, 12);
 }
 ipcMain.handle('apps:state', async () => {
+  freshenIndex();
   if (!sysRecent.t) await refreshRecent(); else if (Date.now() - sysRecent.t > 30000) refreshRecent();
   const pi = lstate.pins.map(id => appIndex.find(a => a.id === id)).filter(Boolean), ri = recentIds().map(id => appIndex.find(a => a.id === id)).filter(Boolean);
   await ensureIcons([...pi, ...ri]);
@@ -330,9 +350,6 @@ function pollClip() {
     try { fp = clipboard.readBuffer('FileNameW').toString('ucs2').replace(/\0/g, ''); } catch {}
     if (fp && fs.existsSync(fp)) item = { kind: 'file', path: fp, sig: 'f:' + fp };
     if (!item && fm.some(f => f.startsWith('image/'))) {
-      const now = Date.now();
-      if (lastSig.startsWith('i:') && now - imgAt < 3000) return; // do not re-decode a large image every tick
-      imgAt = now;
       const img = clipboard.readImage();
       if (!img.isEmpty()) { const sz = img.getSize(); const hh = crypto.createHash('md5').update(img.resize({ width: 24, height: 24 }).toBitmap()).digest('hex'); item = { kind: 'image', img, sig: 'i:' + sz.width + 'x' + sz.height + ':' + hh }; }
     }
@@ -349,7 +366,9 @@ function pollClip() {
     notifyShelf();
   } catch {}
 }
-app.whenReady().then(() => setInterval(pollClip, 1000));
+// Clipboard is event-driven: the host tells us when it changes (falls back to slow polling if that fails).
+let clipT = 0, clipFallback = null;
+app.whenReady().then(() => setTimeout(pollClip, 1500));
 const IGN = /\.(crdownload|part|tmp|download)$|^desktop\.ini$/i;
 function listDownloads() {
   const out = [];
@@ -408,3 +427,35 @@ ipcMain.handle('tile:get', async () => unwrap(await hostCall({ op: 'tiles' })));
 ipcMain.handle('tile:set', async (e, k, on) => { const r = await hostCall({ op: 'tileSet', key: String(k), on: !!on }); if (k === 'night' && r && !r.error) nightOn = !!on; return r; });
 app.on('before-quit', e => { if (nightOn && host) { nightOn = false; e.preventDefault(); hostCall({ op: 'tileSet', key: 'night', on: false }, 1500).finally(() => app.quit()); } });
 app.whenReady().then(() => setTimeout(() => hostCall({ op: 'hw', full: true }), 2500));
+
+
+// ---- Host events: clipboard changes and the Windows key ----
+let winKeyOn = null;
+function selfHwnd() { try { const b = win.getNativeWindowHandle(); return Number(b.length >= 8 ? b.readBigUInt64LE(0) : b.readUInt32LE(0)); } catch { return 0; } }
+async function initEvents() {
+  const r = await hostCall({ op: 'events', self: win ? selfHwnd() : 0, pid: process.pid }, 8000);
+  if (r && !r.error) { clearInterval(clipFallback); clipFallback = null; }
+  else if (!clipFallback) clipFallback = setInterval(pollClip, 2000);
+  if (winKeyOn !== null) hostCall({ op: 'winkey', on: winKeyOn });
+}
+function hostEvent(ev) {
+  if (ev === 'clip') { clearTimeout(clipT); clipT = setTimeout(pollClip, 120); }
+  else if (ev === 'winkey' && win && !win.isDestroyed()) win.webContents.send('winkey');
+}
+ipcMain.handle('winkey:set', (e, on) => { winKeyOn = !!on; return hostCall({ op: 'winkey', on: winKeyOn }); });
+ipcMain.handle('focus:self', async () => { if (!win) return; win.focus(); await hostCall({ op: 'focusHwnd', h: selfHwnd() }); });
+ipcMain.handle('focus:restore', () => hostCall({ op: 'restoreFg' }));
+
+// ---- Taskbar windows: activate, focus, close and live previews ----
+const okH = h => knownH.has(+h);
+ipcMain.handle('win:activate', (e, hs) => { const l = [].concat(hs || []).map(Number).filter(okH).slice(0, 32); return l.length ? hostCall({ op: 'activate', hs: l }) : null; });
+ipcMain.handle('win:focus', (e, h) => okH(h) ? hostCall({ op: 'focusHwnd', h: +h }) : null);
+ipcMain.handle('win:close', (e, h) => okH(h) ? hostCall({ op: 'closeWin', h: +h }) : null);
+const thumbC = new Map();
+ipcMain.handle('win:thumbs', async (e, hs) => {
+  const now = Date.now(), all = [].concat(hs || []).map(Number).filter(okH).slice(0, 12);
+  const need = all.filter(h => { const c = thumbC.get(h); return !c || now - c.t > 2500; });
+  if (need.length) { const r = await hostCall({ op: 'thumbs', hs: need }, 8000); for (const x of [].concat((r && !r.error && r.data) || [])) thumbC.set(+x.h, { t: now, img: x.img }); }
+  for (const [k, v] of thumbC) if (now - v.t > 60000) thumbC.delete(k);
+  return all.map(h => ({ h, img: (thumbC.get(h) || {}).img || null }));
+});

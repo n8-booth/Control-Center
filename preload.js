@@ -40,5 +40,13 @@ contextBridge.exposeInMainWorld('sys', {
   startDrag: (src, id) => ipcRenderer.send('drag:start', src, id),
   onShelf: f => ipcRenderer.on('shelf:update', () => f()),
   focusApp: p => ipcRenderer.invoke('focus', p),
+  activate: hs => ipcRenderer.invoke('win:activate', hs),
+  focusWin: h => ipcRenderer.invoke('win:focus', h),
+  closeWin: h => ipcRenderer.invoke('win:close', h),
+  winThumbs: hs => ipcRenderer.invoke('win:thumbs', hs),
+  setWinKey: on => ipcRenderer.invoke('winkey:set', on),
+  focusSelf: () => ipcRenderer.invoke('focus:self'),
+  restoreFocus: () => ipcRenderer.invoke('focus:restore'),
+  onWinKey: f => ipcRenderer.on('winkey', () => f()),
   onToggle: f => ipcRenderer.on('toggle', () => f())
 });

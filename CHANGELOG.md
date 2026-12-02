@@ -2,6 +2,26 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.4.0
+
+### Added
+- Window previews: when an app has more than one window open, hovering its icon on the Controls taskbar shows a live preview of each window with its title. Click a preview to switch to that window, or use the close button on it. Apps with several windows get a wider indicator under the icon.
+- Taskbar clicks now behave like the Windows taskbar: clicking an app brings its last-used window forward, clicking again cycles through its windows, and clicking a single-window app that is already in front minimizes it. The app in front is highlighted.
+- Store apps (Settings, Calculator, Photos and others) now appear on the taskbar.
+- Windows key: pressing the Windows key on its own opens Control Centre straight to Search with the cursor in the search box. Press it again (or Esc) to close and return to the app you were in. Shortcuts like Win+E and Win+D still work normally. You can switch the Windows key back to the Start menu from the pen icon (Themes).
+
+### Changed
+- Much lower idle usage:
+  - Clipboard history is event-driven: nothing runs until you actually copy something (it used to check every second).
+  - Nothing polls while the panel is closed. Media info is fetched when you hover the tab or open the panel, and the progress clock only runs while visible.
+  - The Stats tab stops measuring as soon as the panel closes (it used to keep going in the background if Stats was the last tab).
+  - The closed panel is fully hidden from rendering and its contents are released from memory.
+  - Battery and network readings use fast native calls instead of WMI queries.
+  - Drive checks are asynchronous and can no longer freeze the app on a slow or disconnected network drive.
+  - App icons are cached on disk, so they load instantly after the first run and are not rebuilt every launch. The app list refreshes when you open Search instead of on a timer.
+  - Notifications are checked every 5 minutes and weather every 30 minutes.
+  - Spellcheck is turned off in the panel.
+
 ## 0.3.6
 
 ### Fixed
