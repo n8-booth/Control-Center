@@ -486,7 +486,49 @@ public static class Bg {
     }
     return DefWindowProc(h, m, w, l);
   }
+  [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+  [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONINFO mi);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RC r);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] struct MONINFO { public int cb; public RC mon; public RC work; public uint flags; }
+  public static volatile bool FullScreen = false;
+  static System.Threading.Timer fsTimer;
+  static readonly object fsLock = new object();
+  static bool IsFs(IntPtr h) {
+    int st; if (SHQueryUserNotificationState(out st) == 0 && (st == 3 || st == 4)) return true;
+    if (h == IntPtr.Zero) return false;
+    uint pid; GetWindowThreadProcessId(h, out pid);
+    if (SelfPid != 0 && pid == (uint)SelfPid) return FullScreen;
+    System.Text.StringBuilder cn = new System.Text.StringBuilder(64); GetClassName(h, cn, 64);
+    string c = cn.ToString(); if (c == "Progman" || c == "WorkerW" || c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd") return false;
+    RC r; if (!GetWindowRect(h, out r)) return false;
+    MONINFO mi = new MONINFO(); mi.cb = Marshal.SizeOf(typeof(MONINFO));
+    if (!GetMonitorInfo(MonitorFromWindow(h, 2), ref mi)) return false;
+    if (r.L > mi.mon.L || r.T > mi.mon.T || r.R < mi.mon.R || r.B < mi.mon.B) return false;
+    if (IsZoomed(h)) return false;
+    if ((GetWindowLong(h, -16) & 0x00C00000) == 0x00C00000) return false;
+    return true;
+  }
+  public static void FsCheck() {
+    lock (fsLock) {
+      bool f = false; try { f = IsFs(GetForegroundWindow()); } catch { }
+      if (f != FullScreen) { FullScreen = f; Emit(f ? "fs1" : "fs0"); }
+      try {
+        if (fsTimer == null) fsTimer = new System.Threading.Timer(delegate(object o) { FsCheck(); }, null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+        fsTimer.Change(f ? 5000 : System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+      } catch { }
+    }
+  }
+  static void ScheduleFs() {
+    FsCheck();
+    System.Threading.ThreadPool.QueueUserWorkItem(delegate(object o) { System.Threading.Thread.Sleep(1500); FsCheck(); System.Threading.Thread.Sleep(3500); FsCheck(); });
+  }
   static void OnFg(IntPtr hk, uint ev, IntPtr h, int obj, int child, uint tid, uint time) {
+    ScheduleFs();
     if (h == IntPtr.Zero || h.ToInt64() == Self) return;
     uint pid; GetWindowThreadProcessId(h, out pid); if (SelfPid != 0 && pid == (uint)SelfPid) return;
     System.Text.StringBuilder cn = new System.Text.StringBuilder(64); GetClassName(h, cn, 64);
@@ -494,6 +536,7 @@ public static class Bg {
     LastFg = h.ToInt64();
   }
   static IntPtr KbCb(int n, IntPtr w, IntPtr l) {
+    if (FullScreen) { winDown = false; return CallNextHookEx(kbHook, n, w, l); }
     if (n >= 0) {
       KBD k = (KBD)Marshal.PtrToStructure(l, typeof(KBD));
       if ((k.flags & 0x10) == 0) {
@@ -539,6 +582,7 @@ public static class Bg {
       }
     });
     t.IsBackground = true; t.Start(); ready.WaitOne(3000);
+    ScheduleFs();
     return err;
   }
   public static void Hook(bool on) { if (loopTid == 0) Start(); PostThreadMessage(loopTid, on ? 0x8001u : 0x8002u, IntPtr.Zero, IntPtr.Zero); }

@@ -50,5 +50,9 @@ contextBridge.exposeInMainWorld('sys', {
   onWinKey: f => ipcRenderer.on('winkey', () => f()),
   onFlash: f => ipcRenderer.on('flash', (e, l) => f(l)),
   log: s => ipcRenderer.send('ui:log', s),
+  setShape: r => ipcRenderer.invoke('shape', r),
+  setGameMode: on => ipcRenderer.invoke('game:set', on),
+  panelClosed: () => ipcRenderer.send('panel:closed'),
+  onFs: f => ipcRenderer.on('fs', (e, on) => f(on)),
   onToggle: f => ipcRenderer.on('toggle', () => f())
 });

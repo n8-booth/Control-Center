@@ -6,12 +6,49 @@
   document.head.appendChild(st);
   document.documentElement.classList.add('native');
 
-  // Click-through: only the panel, dock, popups and toasts catch the mouse.
-  let ig = null;
+  // Mouse handling.
+  // Closed (most of the time): the window is shaped to just the tab, so the rest of the screen is untouched and
+  // no system-wide mouse hook runs. Open: the whole overlay is used, and transparent areas pass clicks through.
+  // "Compatibility" mouse handling keeps the old always-forwarding behaviour as a fallback.
+  let ig = null, mode = null, shapeOk = false, dockHot = false, shapeT = 0;
   const setIg = v => { if (v !== ig) { ig = v; sys.ignoreMouse(v); } };
-  setIg(true);
-  document.addEventListener('mousemove', e => { const inside = !!e.target.closest('#island,#dock,.pop,#toast'); setIg(!inside); if (inside && S.kb && e.target.closest('#island')) S.kbMouse = true; });
-  document.documentElement.addEventListener('mouseleave', () => { setIg(true); if (!window.__holdOpen()) setTimeout(() => { if (!window.__holdOpen()) closeP(); }, 250); });
+  const R2 = (x, y, w, h) => ({ x: Math.floor(x), y: Math.floor(y), width: Math.ceil(w), height: Math.ceil(h) });
+  function tabShape() {
+    const d = $('#dock'); if (!d) return [];
+    const r = d.getBoundingClientRect(), ed = TH.edge || 'bottom', al = TH.al || 'center';
+    if (!dockHot) return [R2(r.left - 14, r.top - 14, r.width + 28, r.height + 28)];
+    const W = Math.min(400, innerWidth * 0.92), H = 150; let x, y;
+    if (ed === 'bottom' || ed === 'top') { x = al === 'start' ? r.left : al === 'end' ? r.right - W : r.left + r.width / 2 - W / 2; y = ed === 'bottom' ? r.bottom - H : r.top; }
+    else { y = al === 'start' ? r.top : al === 'end' ? r.bottom - H : r.top + r.height / 2 - H / 2; x = ed === 'left' ? r.left : r.right - W; }
+    return [R2(x - 14, y - 14, W + 28, H + 28)];
+  }
+  async function closedMode() {
+    mode = 'closed';
+    if (TH.mouse === 'compat') { shapeOk = false; await sys.setShape([]); ig = null; setIg(true); return; }
+    shapeOk = await sys.setShape(tabShape());
+    if (mode !== 'closed') return;
+    if (shapeOk) setIg(false); else { ig = null; setIg(true); }
+    sys.panelClosed();
+  }
+  async function openMode() { mode = 'open'; shapeOk = false; await sys.setShape([]); ig = null; setIg(true); }
+  const dockEl = $('#dock');
+  dockEl.addEventListener('mouseenter', () => { clearTimeout(shapeT); if (!dockHot) { dockHot = true; if (mode === 'closed' && shapeOk) sys.setShape(tabShape()); } });
+  dockEl.addEventListener('mouseleave', () => { clearTimeout(shapeT); shapeT = setTimeout(() => { if (dockEl.matches(':hover')) return; dockHot = false; if (mode === 'closed' && shapeOk) sys.setShape(tabShape()); }, 450); });
+  document.addEventListener('mousemove', e => {
+    const inside = !!e.target.closest('#island,#dock,.pop,#toast');
+    if (inside && S.kb && e.target.closest('#island')) S.kbMouse = true;
+    if (mode === 'closed' && shapeOk) return;
+    setIg(!inside);
+  });
+  document.documentElement.addEventListener('mouseleave', () => { if (mode !== 'open') return; setIg(true); if (!window.__holdOpen()) setTimeout(() => { if (!window.__holdOpen()) closeP(); }, 250); });
+  let modeT = 0;
+  new MutationObserver(() => {
+    const o = document.body.classList.contains('open'); clearTimeout(modeT);
+    if (o && mode !== 'open') openMode();
+    else if (!o && mode === 'open') modeT = setTimeout(() => { if (!document.body.classList.contains('open')) closedMode(); }, 700);
+  }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  requestAnimationFrame(() => setTimeout(closedMode, 50));
+  sys.onFs(on => { if (on) { if (document.body.classList.contains('open')) { S.lock = 0; closeP(); } } else { ig = null; closedMode(); } });
   sys.onToggle(() => document.body.classList.contains('open') ? closeP() : openP());
 
   // Volume and brightness: push page state to Windows.

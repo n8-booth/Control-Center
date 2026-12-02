@@ -61,6 +61,8 @@ Tip: set the Windows taskbar to auto-hide so the panel sits on the true screen e
 ## Troubleshooting
 
 - **A feature does nothing** (volume tab, accessibility toggles, tiles): the app keeps a log at `%APPDATA%\Control Centre\host.log`. Include it when you report a problem.
+- **Games**: Control Centre hides itself while a full-screen game or app is in front, and the Windows key goes to Windows as normal. You can change this under the pen icon.
+- **Clicks near the tab don't go through, or the tab doesn't respond**: switch **Mouse handling** to **Compatibility** under the pen icon.
 - **SmartScreen warning**: expected for unsigned apps. Choose **More info**, then **Run anyway**.
 - **Can't find the panel**: use the tray icon, or press Ctrl+Alt+Space.
 

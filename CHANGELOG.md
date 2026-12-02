@@ -2,6 +2,15 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.4.4
+
+### Fixed
+- Mouse problems in games. The overlay used to route every mouse movement on the PC through Control Centre (a system-wide mouse hook) so it could pass clicks through its transparent areas, even while the panel was closed. With high-polling gaming mice this could add input lag or make the mouse feel wrong. Now, while the panel is closed, the overlay window is cut down to just the tab, so the rest of the screen is untouched and no mouse hook runs. The hook is only used while the panel is open.
+- Control Centre no longer sits on top of full-screen games and apps. When a full-screen game or app is in front, the overlay hides itself completely and the Windows key goes to Windows as normal, so it can't pull you out of the game. It comes back as soon as you leave full screen. Ctrl+Alt+Space still opens it on demand.
+
+### Added
+- Settings under the pen icon: "Full-screen games and apps" (Hide Control Centre, or Stay visible) and "Mouse handling" (Lightweight, the new default, or Compatibility, the old behavior, in case the lightweight mode causes problems on your PC).
+
 ## 0.4.3
 
 ### Added

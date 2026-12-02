@@ -37,14 +37,14 @@ app.whenReady().then(() => {
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   place();
-  win.setIgnoreMouseEvents(true, { forward: true }); // transparent areas pass clicks to the desktop
+  win.setIgnoreMouseEvents(true); // fully click-through until the page shapes the window to just the tab
   win.loadFile('index.html');
   win.once('ready-to-show', () => win.show());
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   screen.on('display-metrics-changed', place);
 
-  globalShortcut.register('Control+Alt+Space', () => win.webContents.send('toggle'));
+  globalShortcut.register('Control+Alt+Space', () => { if (!win.isVisible()) win.showInactive(); win.webContents.send('toggle'); });
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 16, height: 16 }));
   tray.setToolTip('Control Centre');
   tray.setContextMenu(Menu.buildFromTemplate([
@@ -58,6 +58,14 @@ app.whenReady().then(() => {
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 ipcMain.on('ignore', (e, v) => v ? win.setIgnoreMouseEvents(true, { forward: true }) : win.setIgnoreMouseEvents(false));
+// Window shape: while the panel is closed only the tab takes the mouse, so no system-wide mouse hook is needed.
+ipcMain.handle('shape', (e, rects) => {
+  if (!win) return false;
+  try {
+    const ok = Array.isArray(rects) ? rects.filter(r => r && [r.x, r.y, r.width, r.height].every(Number.isFinite)).slice(0, 8).map(r => ({ x: Math.max(0, Math.round(r.x)), y: Math.max(0, Math.round(r.y)), width: Math.max(1, Math.round(r.width)), height: Math.max(1, Math.round(r.height)) })) : [];
+    win.setShape(ok); return true;
+  } catch (err) { log('setShape failed: ' + err); return false; }
+});
 
 let lastStats = null, cpuPrev = null, drvCache = { t: 0, v: [] };
 const cpuSnap = () => { let idle = 0, total = 0; for (const c of os.cpus()) { const t = c.times; idle += t.idle; total += t.user + t.nice + t.sys + t.idle + t.irq; } return { idle, total }; };
@@ -530,11 +538,21 @@ async function initEvents() {
   else if (!clipFallback) clipFallback = setInterval(pollClip, 2000);
   if (winKeyOn !== null) hostCall({ op: 'winkey', on: winKeyOn });
 }
+let gameMode = true, inFs = false;
+function applyFs() {
+  if (!win || win.isDestroyed()) return;
+  const hide = gameMode && inFs;
+  if (hide && win.isVisible()) { win.webContents.send('fs', true); win.setIgnoreMouseEvents(true); win.hide(); }
+  else if (!hide && !win.isVisible()) { win.showInactive(); win.webContents.send('fs', false); }
+}
+ipcMain.handle('game:set', (e, on) => { gameMode = !!on; applyFs(); });
+ipcMain.on('panel:closed', () => { if (gameMode && inFs && win && win.isVisible()) { win.setIgnoreMouseEvents(true); win.hide(); } });
 const flashing = new Set();
 function pushFlash() { if (win && !win.isDestroyed()) win.webContents.send('flash', [...flashing]); }
 function hostEvent(ev, r) {
   if (ev === 'clip') { clearTimeout(clipT); clipT = setTimeout(pollClip, 120); }
   else if (ev === 'winkey' && win && !win.isDestroyed()) { log('winkey'); win.webContents.send('winkey'); }
+  else if (ev === 'fs1' || ev === 'fs0') { inFs = ev === 'fs1'; log(inFs ? 'full-screen app: hiding' : 'full-screen app closed: showing'); applyFs(); }
   else if (ev === 'flash') { if (!flashing.has(+r.h)) { flashing.add(+r.h); pushFlash(); } }
   else if (ev === 'activated' || ev === 'destroyed') { if (flashing.delete(+r.h)) pushFlash(); }
 }
