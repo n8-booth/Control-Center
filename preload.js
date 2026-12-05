@@ -2,7 +2,12 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('sys', {
   ignoreMouse: v => ipcRenderer.send('ignore', !!v),
   stats: full => ipcRenderer.invoke('stats', !!full),
-  setPosition: (edge, al) => ipcRenderer.send('pos', edge, al),
+  setPosition: (edge, al, disp) => ipcRenderer.send('pos', edge, al, disp),
+  displays: () => ipcRenderer.invoke('displays'),
+  tbOrder: names => ipcRenderer.invoke('tb:order', names),
+  toggleDesktop: () => ipcRenderer.invoke('desk:toggle'),
+  runOpen: (kind, q) => ipcRenderer.invoke('run:open', kind, q),
+  relaunch: () => ipcRenderer.invoke('app:relaunch'),
   statsLast: () => ipcRenderer.invoke('stats:last'),
   tileGet: () => ipcRenderer.invoke('tile:get'),
   tileSet: (k, on) => ipcRenderer.invoke('tile:set', k, on),

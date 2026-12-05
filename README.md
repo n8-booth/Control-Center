@@ -35,6 +35,12 @@ To remove it, use **Settings > Apps > Installed apps**.
 | Scroll up on the tab (bottom edge) | Open the panel |
 | Press the **Windows key** | Open straight to Search (switch back to Start from the pen icon) |
 | Press **Ctrl+Alt+Space** | Open or close the panel from anywhere |
+| Right-click the tab | Show desktop, File Explorer, Task Manager and more |
+| Drag a taskbar icon | Rearrange the taskbar |
+| Middle-click or Shift+click a taskbar icon | Open a new window of that app |
+| Type a sum, path, website or command in Search | Calculate, open it, or run it |
+| Press **Ctrl+Alt+Shift+E** | Open File Explorer (emergency shortcut) |
+| Press **Ctrl+Alt+Shift+R** | Restart Control Centre (emergency shortcut) |
 | Click the pen | Customize the look and position |
 | Click the lock | Keep the panel open |
 | Click the power icon | Power options |

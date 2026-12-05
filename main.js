@@ -14,9 +14,14 @@ const ps = cmd => new Promise(res => execFile('powershell.exe',
   ['-NoProfile', '-NonInteractive', '-Command', cmd],
   { windowsHide: true, maxBuffer: 1 << 20 }, (e, out) => res(e ? '' : String(out))));
 
-let pos = { edge: 'bottom', al: 'center' };
+let pos = { edge: 'bottom', al: 'center', disp: 'primary' };
+function targetDisplay() {
+  const all = screen.getAllDisplays();
+  return (pos.disp && pos.disp !== 'primary' && all.find(x => String(x.id) === String(pos.disp))) || screen.getPrimaryDisplay();
+}
 function place() {
-  const d = screen.getPrimaryDisplay().bounds, w = Math.min(W, d.width), h = Math.min(H, d.height);
+  if (!win || win.isDestroyed()) return;
+  const d = targetDisplay().bounds, w = Math.min(W, d.width), h = Math.min(H, d.height);
   const hx = pos.al === 'start' ? d.x : pos.al === 'end' ? d.x + d.width - w : d.x + (d.width - w) / 2;
   const vy = pos.al === 'start' ? d.y : pos.al === 'end' ? d.y + d.height - h : d.y + (d.height - h) / 2;
   let x = hx, y = vy;
@@ -24,9 +29,13 @@ function place() {
   else if (pos.edge === 'left') x = d.x; else x = d.x + d.width - w;
   win.setBounds({ x: Math.round(x), y: Math.round(y), width: w, height: h });
 }
-ipcMain.on('pos', (e, edge, al) => {
+ipcMain.on('pos', (e, edge, al, disp) => {
   if (!['top', 'bottom', 'left', 'right'].includes(edge) || !['start', 'center', 'end'].includes(al)) return;
-  pos = { edge, al }; if (win) place();
+  pos = { edge, al, disp: disp ? String(disp).slice(0, 40) : 'primary' }; if (win) place();
+});
+ipcMain.handle('displays', () => {
+  const pid = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((d, i) => ({ id: String(d.id), label: d.label || ('Display ' + (i + 1)), primary: d.id === pid, w: d.size.width, h: d.size.height }));
 });
 
 app.whenReady().then(() => {
@@ -41,14 +50,24 @@ app.whenReady().then(() => {
   win.loadFile('index.html');
   win.once('ready-to-show', () => win.show());
   win.webContents.on('will-navigate', e => e.preventDefault());
+  let crashes = 0;
+  win.webContents.on('render-process-gone', (e, d) => { log('panel crashed: ' + (d && d.reason)); if (++crashes <= 5) setTimeout(() => { try { win.reload(); } catch {} }, 1000); });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  screen.on('display-metrics-changed', place);
+  screen.on('display-metrics-changed', place); screen.on('display-added', place); screen.on('display-removed', place);
 
   globalShortcut.register('Control+Alt+Space', () => { if (!win.isVisible()) win.showInactive(); win.webContents.send('toggle'); });
+  // Escape hatches: these keep working even if the panel misbehaves.
+  try { globalShortcut.register('Control+Alt+Shift+E', openExplorer); } catch {}
+  try { globalShortcut.register('Control+Alt+Shift+R', relaunch); } catch {}
   tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 16, height: 16 }));
   tray.setToolTip('Control Centre');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Toggle panel (Ctrl+Alt+Space)', click: () => win.webContents.send('toggle') },
+    { label: 'Show desktop', click: () => hostCall({ op: 'showDesktop', pid: process.pid }) },
+    { label: 'File Explorer (Ctrl+Alt+Shift+E)', click: openExplorer },
+    { label: 'Task Manager', click: () => spawn('taskmgr.exe', [], { detached: true, stdio: 'ignore' }).unref() },
+    { type: 'separator' },
+    { label: 'Restart Control Centre (Ctrl+Alt+Shift+R)', click: relaunch },
     { label: 'Start with Windows', type: 'checkbox', checked: app.getLoginItemSettings().openAtLogin,
       click: i => app.setLoginItemSettings({ openAtLogin: i.checked }) },
     { type: 'separator' },
@@ -58,6 +77,11 @@ app.whenReady().then(() => {
 app.on('will-quit', () => globalShortcut.unregisterAll());
 
 ipcMain.on('ignore', (e, v) => v ? win.setIgnoreMouseEvents(true, { forward: true }) : win.setIgnoreMouseEvents(false));
+function openExplorer() { const c = spawn('explorer.exe', [], { detached: true, stdio: 'ignore' }); c.on('error', er => log('explorer: ' + er.message)); c.unref(); }
+function relaunch() { log('restarting'); try { host && host.kill(); } catch {} app.relaunch(); app.exit(0); }
+process.on('uncaughtException', er => log('uncaught: ' + ((er && er.stack) || er)));
+ipcMain.handle('app:relaunch', () => relaunch());
+ipcMain.handle('desk:toggle', () => hostCall({ op: 'showDesktop', pid: process.pid }));
 // Window shape: while the panel is closed only the tab takes the mouse, so no system-wide mouse hook is needed.
 ipcMain.handle('shape', (e, rects) => {
   if (!win) return false;
@@ -152,6 +176,9 @@ ipcMain.handle('apps', async () => {
   const pins = lstate.tb || [], out = [];
   for (const pin of pins) { const g = by.get(pin.name); out.push(g ? { ...g, pinned: true } : { pid: 0, name: pin.name, desc: pin.desc || '', path: pin.path, st: 0, wins: [], pinned: true }); }
   for (const g of [...by.values()].sort((a, b) => a.st - b.st)) if (!pins.some(pn => pn.name === g.name)) out.push(g);
+  const ord = lstate.tbOrder || [], rank = n => { const i = ord.indexOf(n); return i < 0 ? 1e6 : i; };
+  out.forEach((g, i) => { g._i = i; });
+  out.sort((a, b) => (rank(a.name) - rank(b.name)) || (a._i - b._i));
   const res = out.slice(0, 20);
   knownH = new Set(res.flatMap(g => g.wins.map(w => w.h)));
   for (const g of res) g.icon = await iconFor(g.path);
@@ -616,4 +643,23 @@ ipcMain.handle('tb:end', async (e, name) => {
   if (/^explorer$/i.test(name)) { for (const w of g.wins) await hostCall({ op: 'closeWin', h: w.h }); return; } // never kill the Windows shell
   const pids = [...new Set(g.wins.map(w => w.p))].filter(p => p && p !== process.pid);
   for (const p of pids) execFile('taskkill.exe', ['/PID', String(p), '/T', '/F'], { windowsHide: true }, err => { if (err) log('end task ' + name + ': ' + err.message); });
+});
+
+
+// ---- Taskbar order (drag to rearrange) ----
+ipcMain.handle('tb:order', (e, names) => {
+  const now = [...new Set([].concat(names || []).map(String))].slice(0, 60);
+  lstate.tbOrder = [...now, ...(lstate.tbOrder || []).filter(n => !now.includes(n))].slice(0, 80);
+  saveState(); return true;
+});
+
+// ---- Search: open a path or website, or run a command (like the Run box) ----
+ipcMain.handle('run:open', async (e, kind, q) => {
+  q = String(q || '').trim(); if (!q || q.length > 2000) return false;
+  try {
+    if (kind === 'url') { const u = /^https?:\/\//i.test(q) ? q : 'https://' + q; if (!/^https?:\/\/\S+$/i.test(u)) return false; await shell.openExternal(u); return true; }
+    if (kind === 'open') { const pth = expandEnv(q).replace(/^~(?=$|[\\/])/, os.homedir()); const err = await shell.openPath(pth); if (err) { log('open ' + pth + ': ' + err); return false; } return true; }
+    if (kind === 'run') { const c = spawn('cmd.exe', ['/d', '/s', '/c', 'start "" ' + expandEnv(q)], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore', windowsHide: true }); c.on('error', er => log('run: ' + er.message)); c.unref(); return true; }
+  } catch (er) { log('run:open ' + er); }
+  return false;
 });

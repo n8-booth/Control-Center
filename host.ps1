@@ -343,6 +343,29 @@ public static class Spi {
   }
   public static string Power() { SPS s; if (!GetSystemPowerStatus(out s)) return ""; return s.ac + "\t" + s.flag + "\t" + s.pct + "\t" + s.life; }
   public static void CloseWin(long h) { PostMessage(new IntPtr(h), 0x10, IntPtr.Zero, IntPtr.Zero); }
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  static long[] deskMin = null;
+  public static int ToggleDesktop(int selfPid) {
+    if (deskMin != null) {
+      long[] l = deskMin; deskMin = null; int n = 0;
+      for (int i = l.Length - 1; i >= 0; i--) { IntPtr h = new IntPtr(l[i]); if (IsWindow(h) && IsIconic(h)) { ShowWindow(h, 4); n++; } }
+      if (n > 0) { Focus(new IntPtr(l[0])); return 2; }
+    }
+    System.Collections.Generic.List<long> hs = new System.Collections.Generic.List<long>();
+    EnumWindows(delegate(IntPtr h, IntPtr p) {
+      if (!IsWindowVisible(h) || IsIconic(h)) return true;
+      if (GetWindow(h, 4) != IntPtr.Zero) return true;
+      int ex = GetWindowLong(h, -20);
+      if ((ex & 0x80) != 0 && (ex & 0x40000) == 0) return true;
+      if ((ex & 0x8) != 0) return true;
+      if (GetWindowTextLength(h) == 0) return true;
+      int cl = 0; DwmGetWindowAttribute(h, 14, out cl, 4); if (cl != 0) return true;
+      uint pid; GetWindowThreadProcessId(h, out pid); if (selfPid != 0 && pid == (uint)selfPid) return true;
+      hs.Add(h.ToInt64()); return true;
+    }, IntPtr.Zero);
+    foreach (long h in hs) ShowWindow(new IntPtr(h), 7);
+    deskMin = hs.ToArray(); return hs.Count > 0 ? 1 : 0;
+  }
   public static int Activate(long[] hs, long last) {
     if (hs == null || hs.Length == 0) return 0;
     int idx = Array.IndexOf(hs, last);
@@ -778,6 +801,7 @@ function Handle($r) {
     'winkey' { if ($bgErr) { return @{ error = ('winkey: ' + $bgErr) } }; [Bg]::Hook([bool]$r.on); return @{ ok = $true } }
     'activate' { if ($spiErr) { return @{ error = $spiErr } }; $hs = [long[]]@($r.hs); $lf = 0; if (-not $bgErr) { $lf = [Bg]::LastFg }; return @{ data = [Spi]::Activate($hs, $lf) } }
     'focusHwnd' { if ($spiErr) { return @{ error = $spiErr } }; return @{ data = [Spi]::Focus([IntPtr][long]$r.h) } }
+    'showDesktop' { if ($spiErr) { return @{ error = $spiErr } }; return @{ data = [Spi]::ToggleDesktop([int]$r.pid) } }
     'closeWin' { if ($spiErr) { return @{ error = $spiErr } }; [Spi]::CloseWin([long]$r.h); return @{ ok = $true } }
     'restoreFg' { if ($spiErr -or $bgErr) { return @{ error = 'unavailable' } }; $h = [Bg]::LastFg; if ($h -ne 0) { [void][Spi]::Focus([IntPtr]$h) }; return @{ ok = $true } }
     'thumbs' {

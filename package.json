@@ -1,7 +1,7 @@
 {
   "name": "control-centre",
   "productName": "Control Centre",
-  "version": "0.4.5",
+  "version": "0.5.0",
   "description": "A bottom-edge control centre, taskbar and quick settings panel for Windows",
   "author": "Control Centre",
   "main": "main.js",

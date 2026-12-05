@@ -35,12 +35,12 @@
   dockEl.addEventListener('mouseenter', () => { clearTimeout(shapeT); if (!dockHot) { dockHot = true; if (mode === 'closed' && shapeOk) sys.setShape(tabShape()); } });
   dockEl.addEventListener('mouseleave', () => { clearTimeout(shapeT); shapeT = setTimeout(() => { if (dockEl.matches(':hover')) return; dockHot = false; if (mode === 'closed' && shapeOk) sys.setShape(tabShape()); }, 450); });
   document.addEventListener('mousemove', e => {
-    const inside = !!e.target.closest('#island,#dock,.pop,#toast');
+    const inside = !!e.target.closest('#island,#dock,.pop,#toast,.cmenu');
     if (inside && S.kb && e.target.closest('#island')) S.kbMouse = true;
     if (mode === 'closed' && shapeOk) return;
     setIg(!inside);
   });
-  document.documentElement.addEventListener('mouseleave', () => { if (mode !== 'open') return; setIg(true); if (!window.__holdOpen()) setTimeout(() => { if (!window.__holdOpen()) closeP(); }, 250); });
+  document.documentElement.addEventListener('mouseleave', () => { if (mode === 'menu') { setIg(true); clearTimeout(window.__dmT); window.__dmT = setTimeout(() => { if (mode === 'menu') hideMenu(); }, 700); return; } if (mode !== 'open' || window.__tbDrag) return; setIg(true); if (!window.__holdOpen()) setTimeout(() => { if (!window.__holdOpen()) closeP(); }, 250); });
   let modeT = 0;
   new MutationObserver(() => {
     const o = document.body.classList.contains('open'); clearTimeout(modeT);
@@ -103,7 +103,7 @@
   const pal = ['#ff8f5e', '#f2a93b', '#a9d3ff', '#c9e07a', '#9ee0c9', '#f4a6c0', '#b9a6f4'];
   let appSig = '';
   async function pollApps() {
-    const a = await sys.apps(); if (!a) return;
+    const a = await sys.apps(); if (!a || window.__tbDrag) return;
     const run = a.slice(0, 20).map(x => [x.name, ((x.desc || x.name)[0] || '?').toUpperCase(), pal[(x.pid || x.name.length) % pal.length], x.pid, x.icon, x.wins || [], !!x.active, !!x.pinned, x.desc || '']);
     const sig = run.map(r => r[0] + ':' + r[5].map(w => w.h + (w.m ? 'm' : '')).join(',') + (r[6] ? '*' : '') + (r[7] ? 'p' : '') + (r[4] ? 'i' : '')).join('|');
     S.run = run;
@@ -312,16 +312,34 @@
   const CMD = ['Task Manager', 'Device Manager'];
   let searchBase = 300;
   const fitSearch = () => { SZ.Search = [0, Math.min(670, searchBase + (S.run.length ? 40 : 0))]; size(); };
+  // Safe calculator for the search box (numbers, + - * / % ^ and brackets only).
+  function calcExpr(src) {
+    let s = String(src).replace(/^=/, '').replace(/\s+/g, '').replace(/[x\u00d7]/gi, '*').replace(/\u00f7/g, '/');
+    if (!/^[\d.+\-*/%^()]+$/.test(s) || !/\d/.test(s) || !/[+\-*/%^]/.test(s.replace(/^[-+]/, ''))) return null;
+    let i = 0;
+    const num = () => { const mm = s.slice(i).match(/^(\d+\.?\d*|\.\d+)/); if (!mm) throw 0; i += mm[0].length; return parseFloat(mm[0]); };
+    const prim = () => { if (s[i] === '(') { i++; const v = expr(); if (s[i] !== ')') throw 0; i++; return v; } return num(); };
+    const un = () => { if (s[i] === '-') { i++; return -un(); } if (s[i] === '+') { i++; return un(); } return prim(); };
+    const pw = () => { const bse = un(); if (s[i] === '^') { i++; return Math.pow(bse, pw()); } return bse; };
+    const term = () => { let v = pw(); while ('*/%'.includes(s[i]) && s[i]) { const o = s[i++], r = pw(); v = o === '*' ? v * r : o === '/' ? v / r : v % r; } return v; };
+    const expr = () => { let v = term(); while ((s[i] === '+' || s[i] === '-')) { const o = s[i++], r = term(); v = o === '+' ? v + r : v - r; } return v; };
+    try { const v = expr(); if (i !== s.length || !isFinite(v)) return null; return +v.toPrecision(12); } catch { return null; }
+  }
+  window.__calc = calcExpr;
   R.Search = v => {
     v.innerHTML = '<input id="q" placeholder="Search apps, settings and the web" autocomplete="off"><div id="res" style="margin-top:14px"></div>';
-    const qi = $('#q'), res = $('#res'); qi.value = S.q; let list = [], seq = 0; const byId = {};
+    const qi = $('#q'), res = $('#res'); qi.value = S.q; let list = [], seq = 0, sel = -1, kbUsed = false; const byId = {};
+    const els = () => [...res.querySelectorAll(res.className === 'list' ? '[data-i]' : '.at')];
+    const mark = () => { const all = els(); all.forEach((el, i) => el.classList.toggle('kbsel', i === sel)); if (all[sel]) all[sel].scrollIntoView({ block: 'nearest' }); };
     const launch = a => { sys.launchApp(a.id); S.kb = false; if (!S.lock) closeP(); };
     const icon = (a, cls) => a.icon ? `<img src="${a.icon}" alt="">` : `<span class="ai">${escH((a.name || '?')[0])}</span>`;
     const tile = (a, pinned) => `<div class="at" data-id="${escH(a.id)}"><button class="atb" title="${escH(a.name)}">${icon(a)}<span class="al">${escH(a.name)}</span></button><i class="pn ${pinned ? 'on' : ''}" role="button" aria-label="${pinned ? 'Unpin' : 'Pin'}" title="${pinned ? 'Unpin' : 'Pin'}">${PIN}</i></div>`;
     const toggle = async a => { const on = !(await sys.appsState()).pins.some(p => p.id === a.id); await sys.appsPin(a.id, on); toast((on ? 'Pinned ' : 'Unpinned ') + a.name); draw(); };
     const go = it => {
-      if (it.k === 'Setting') sys.launch('settings:' + it.id); else if (it.k === 'Cmd') sys.launch(it.n);
-      else window.open('https://www.google.com/search?q=' + encodeURIComponent(S.q.trim()), '_blank');
+      if (it.k === 'Calc') { navigator.clipboard.writeText(it.v).catch(() => {}); toast('Copied ' + it.v); return; }
+      if (it.k === 'Open' || it.k === 'Url' || it.k === 'Run') { sys.runOpen(it.k.toLowerCase(), S.q.trim()).then(ok => { if (!ok) toast('Could not open ' + S.q.trim()); }); }
+      else if (it.k === 'Setting') sys.launch('settings:' + it.id); else if (it.k === 'Cmd') sys.launch(it.n);
+      else if (it.k === 'Web') window.open('https://www.google.com/search?q=' + encodeURIComponent(S.q.trim()), '_blank');
       S.kb = false; if (!S.lock) closeP();
     };
     const draw = async () => {
@@ -335,23 +353,32 @@
         const rows = n => Math.ceil(n / 6);
         searchBase = Math.min(570, 110 + (st.pins.length ? 30 + rows(st.pins.length) * 92 : 0) + (rec.length ? 44 + rows(rec.length) * 92 : 0) + (!st.pins.length && !rec.length ? 50 : 0)); fitSearch();
         res.querySelectorAll('.at').forEach(el => { const a = byId[el.dataset.id]; el.querySelector('.atb').onclick = () => launch(a); el.oncontextmenu = e => { e.preventDefault(); toggle(a); }; el.querySelector('.pn').onclick = e => { e.stopPropagation(); toggle(a); }; });
-        list = [...st.pins, ...rec].map(a => ({ k: 'App', a }));
+        list = [...st.pins, ...rec].map(a => ({ k: 'App', a })); sel = kbUsed ? 0 : -1; mark();
         return;
       }
       const apps = await sys.searchApps(q); if (my !== seq) return;
       list = (apps || []).map(a => ({ k: 'App', a }));
       SET.filter(s => s[0].toLowerCase().includes(ql)).forEach(s => list.push({ k: 'Setting', n: s[0], id: s[1] }));
       CMD.filter(c => c.toLowerCase().includes(ql)).forEach(c => list.push({ k: 'Cmd', n: c }));
+      const cv = calcExpr(q); if (cv != null) list.unshift({ k: 'Calc', n: q.replace(/^=/, '') + ' = ' + cv, v: String(cv) });
+      if (/^([a-z]:[\\/]|\\\\|%[^%\s]+%|~([\\/]|$))/i.test(q)) list.splice(cv != null ? 1 : 0, 0, { k: 'Open', n: 'Open ' + q });
+      else if (!/\s/.test(q) && /^(https?:\/\/\S+|www\.\S+\.\S+|[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|net|org|io|dev|gg|tv|co|app|ai|edu|gov|me|us|uk|ca|de|info|xyz)(\/\S*)?)$/i.test(q)) list.splice(cv != null ? 1 : 0, 0, { k: 'Url', n: 'Go to ' + q });
+      if (cv == null) list.push({ k: 'Run', n: 'Run \u201c' + q + '\u201d' });
       list.push({ k: 'Web', n: 'Search the web for \u201c' + q + '\u201d' });
       res.className = 'list';
       res.innerHTML = (apps === null ? '<p class="hint" style="margin-bottom:8px">Indexing your apps...</p>' : '') + list.map((c, i) => c.k === 'App'
         ? `<div class="item arow" data-i="${i}"><span style="display:flex;align-items:center;gap:10px;min-width:0">${icon(c.a)}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escH(c.a.name)}</span></span><span class="row"><small>App</small><i class="pn ${pinIds.has(c.a.id) ? 'on' : ''}" role="button" aria-label="Pin" title="Pin">${PIN}</i></span></div>`
-        : `<button class="item" data-i="${i}"><span>${escH(c.n)}</span><small>${c.k === 'Cmd' ? 'App' : c.k}</small></button>`).join('');
-      searchBase = Math.min(570, 120 + list.length * 46); fitSearch();
+        : `<button class="item" data-i="${i}"><span>${escH(c.n)}</span><small>${({ Cmd: 'App', Calc: 'Copy', Open: 'Open', Url: 'Website', Run: 'Command' })[c.k] || c.k}</small></button>`).join('');
+      searchBase = Math.min(570, 120 + list.length * 46); fitSearch(); sel = 0; mark();
       res.querySelectorAll('[data-i]').forEach(el => { const c = list[el.dataset.i]; el.onclick = () => c.k === 'App' ? launch(c.a) : go(c); const pn = el.querySelector('.pn'); if (pn) pn.onclick = e => { e.stopPropagation(); toggle(c.a); }; });
     };
     qi.oninput = () => { S.q = qi.value; draw(); };
-    qi.onkeydown = e => { if (e.key === 'Enter' && list[0]) { const c = list[0]; c.k === 'App' ? launch(c.a) : go(c); } };
+    qi.onkeydown = e => {
+      const grid = res.className !== 'list', n = els().length;
+      const step = { ArrowDown: grid ? 6 : 1, ArrowUp: grid ? -6 : -1, ArrowRight: grid && !qi.value ? 1 : 0, ArrowLeft: grid && !qi.value ? -1 : 0 }[e.key];
+      if (step && n) { e.preventDefault(); kbUsed = true; sel = sel < 0 ? 0 : Math.max(0, Math.min(n - 1, sel + step)); mark(); return; }
+      if (e.key === 'Enter') { const c = list[sel < 0 ? 0 : sel]; if (c) c.k === 'App' ? launch(c.a) : go(c); }
+    };
     v.insertAdjacentHTML('beforeend', '<div class="tbslot"></div>'); paintTb(); pollApps();
     draw(); setTimeout(() => { qi.focus(); qi.setSelectionRange(qi.value.length, qi.value.length); }, 0);
   };
@@ -453,18 +480,66 @@
     if (fresh.length) { const tmp = document.createElement('div'); tmp.innerHTML = fresh.map(w => card(w, a)).join(''); [...tmp.children].forEach(c => { pv.appendChild(c); bindCard(c); }); loadThumbs(pv, fresh); }
     placePrev();
   }
+  let suppressClick = 0;
   function bindTb(v) {
+    const tb = v.querySelector('.tb');
     v.querySelectorAll('.ta').forEach(btn => {
       const a = S.run[+btn.dataset.i]; if (!a) return;
-      btn.onclick = e => { e.stopPropagation(); hidePrev(); hideMenu(); if (!a[5].length) { sys.tbLaunch(a[0]).then(() => { setTimeout(pollApps, 1500); setTimeout(pollApps, 4000); }); return; } sys.activate(a[5].map(w => w.h)).then(() => setTimeout(pollApps, 400)); };
+      const newWin = () => sys.tbLaunch(a[0]).then(() => { setTimeout(pollApps, 1500); setTimeout(pollApps, 4000); });
+      btn.onclick = e => {
+        e.stopPropagation(); if (Date.now() < suppressClick) return;
+        hidePrev(); hideMenu();
+        if (!a[5].length || e.shiftKey) { newWin(); return; }
+        sys.activate(a[5].map(w => w.h)).then(() => setTimeout(pollApps, 400));
+      };
+      btn.onmousedown = e => { if (e.button === 1) e.preventDefault(); };
+      btn.onauxclick = e => { if (e.button === 1) { e.preventDefault(); e.stopPropagation(); hidePrev(); newWin(); } };
       btn.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); showMenu(btn, a); };
-      btn.onmouseenter = () => { clearTimeout(pvHide); clearTimeout(pvT); if (a[5].length > 1) { if (pvFor !== a[0]) pvT = setTimeout(() => showPrev(btn, a), 350); } else if (pv) schedHide(); };
+      btn.onmouseenter = () => { if (window.__tbDrag) return; clearTimeout(pvHide); clearTimeout(pvT); if (a[5].length) { if (pvFor !== a[0]) pvT = setTimeout(() => showPrev(btn, a), pv ? 120 : 400); } else if (pv) schedHide(); };
       btn.onmouseleave = () => { clearTimeout(pvT); if (pv) schedHide(); };
+      btn.onpointerdown = e => tbDrag(e, btn, tb);
     });
   }
+  // Drag an icon sideways to move it; the order is remembered.
+  function tbDrag(e, btn, tb) {
+    if (e.button !== 0 || !tb || e.pointerType === 'touch') return;
+    const x0 = e.clientX, y0 = e.clientY; let on = false, cur = 0, grab = 0;
+    const flip = fn => {
+      const sibs = [...tb.children].filter(x => x !== btn), before = new Map(sibs.map(s => [s, s.offsetLeft]));
+      fn();
+      sibs.forEach(s => { const d = before.get(s) - s.offsetLeft; if (!d) return; s.style.transition = 'none'; s.style.transform = `translateX(${d}px)`; requestAnimationFrame(() => requestAnimationFrame(() => { s.style.transition = ''; s.style.transform = ''; })); });
+    };
+    const move = ev => {
+      if (!on) {
+        if (Math.abs(ev.clientX - x0) < 6 && Math.abs(ev.clientY - y0) < 6) return;
+        on = true; window.__tbDrag = true; hidePrev(); hideMenu(); clearTimeout(pvT);
+        grab = x0 - btn.getBoundingClientRect().left; btn.classList.add('dragging');
+      }
+      const nat = btn.getBoundingClientRect().left - cur, want = ev.clientX - grab;
+      const center = btn.offsetLeft + (want - nat) + btn.offsetWidth / 2;
+      const sibs = [...tb.children].filter(x => x !== btn), next = sibs.find(s => s.offsetLeft + s.offsetWidth / 2 > center) || null;
+      if (btn.nextElementSibling !== next) flip(() => tb.insertBefore(btn, next));
+      const nat2 = btn.getBoundingClientRect().left - cur;
+      cur = want - nat2; btn.style.transform = `translateX(${cur}px)`;
+    };
+    const end = () => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      if (!on) return;
+      suppressClick = Date.now() + 300;
+      btn.classList.remove('dragging'); btn.style.transform = '';
+      const names = [...tb.querySelectorAll('.ta')].map(x => x.dataset.n);
+      const byName = new Map(S.run.map(r => [r[0], r]));
+      S.run = names.map(n => byName.get(n)).filter(Boolean).concat(S.run.filter(r => !names.includes(r[0])));
+      window.__tbDrag = false; appSig = '';
+      sys.tbOrder(names);
+      setTimeout(() => { if (!window.__tbDrag) paintTb(); }, 220);
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  }
   function paintTb() {
+    if (window.__tbDrag) return;
     const v = $('#view'); if (!v || (S.tab !== 'Controls' && S.tab !== 'Search')) return;
-    const html = S.run.length ? `<div class="tb">${S.run.map((a, i) => `<button class="ta ${a[6] ? 'on' : ''} ${a[5].length > 1 ? 'multi' : ''} ${isFlash(a) ? 'flash' : ''} ${a[5].length ? '' : 'idle'}" data-i="${i}" title="${escH(a[5].length === 1 && a[5][0].t ? a[5][0].t : (a[8] || a[0]))}" aria-label="${escH(a[0])}"><span style="background:${a[4] ? 'transparent' : a[2]}">${a[4] ? `<img src="${a[4]}" alt="">` : escH(a[1])}</span></button>`).join('')}</div>` : '';
+    const html = S.run.length ? `<div class="tb">${S.run.map((a, i) => `<button class="ta ${a[6] ? 'on' : ''} ${a[5].length > 1 ? 'multi' : ''} ${isFlash(a) ? 'flash' : ''} ${a[5].length ? '' : 'idle'}" data-i="${i}" data-n="${escH(a[0])}" draggable="false" ${a[5].length ? '' : `title="${escH(a[8] || a[0])}"`} aria-label="${escH(a[0])}"><span style="background:${a[4] ? 'transparent' : a[2]}">${a[4] ? `<img src="${a[4]}" alt="" draggable="false">` : escH(a[1])}</span></button>`).join('')}</div>` : '';
     const old = v.querySelector('.tb');
     if (old) { if (html) old.outerHTML = html; else old.remove(); }
     else if (html) { const slot = v.querySelector('.tbslot'), md = v.querySelector('.media'); if (slot) slot.insertAdjacentHTML('beforeend', html); else if (md) md.insertAdjacentHTML('afterend', html); }
@@ -487,30 +562,34 @@
     close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     unpin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7M4 4l16 16"/></svg>'
   };
-  let cm = null;
-  function hideMenu() { if (cm) { const c = cm; cm = null; c.classList.remove('in'); setTimeout(() => c.remove(), 150); } }
-  function showMenu(btn, a) {
+  let cm = null, cmClose = null;
+  function hideMenu() {
+    if (!cm) return;
+    const c = cm, f = cmClose; cm = null; cmClose = null; c.classList.remove('in'); setTimeout(() => c.remove(), 150);
+    if (f) setTimeout(f, 60);
+  }
+  function popMenu(items, ar, host, fixed, onClose) {
     hidePrev(); hideMenu();
+    const el = document.createElement('div'); el.className = 'cmenu' + (fixed ? ' dockmenu' : ''); el.setAttribute('role', 'menu');
+    el.innerHTML = items.map((it, i) => it === '-' ? '<div class="csep"></div>' : `<button class="cmi ${it.cls || ''}" data-n="${i}" role="menuitem"><span class="ci">${it.ic || ''}</span><span>${escH(it.label)}</span>${it.kb ? `<span class="kb">${escH(it.kb)}</span>` : ''}</button>`).join('');
+    host.appendChild(el); cm = el; cmClose = onClose || null;
+    const hr = fixed ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : host.getBoundingClientRect();
+    el.style.left = Math.max(8, Math.min(ar.left + ar.width / 2 - el.offsetWidth / 2 - hr.left, hr.width - el.offsetWidth - 8)) + 'px';
+    let top = ar.top - hr.top - el.offsetHeight - 10; if (top < 8) top = Math.min(ar.bottom - hr.top + 10, hr.height - el.offsetHeight - 8);
+    el.style.top = Math.max(8, top) + 'px';
+    requestAnimationFrame(() => el.classList.add('in'));
+    el.onmouseenter = () => clearTimeout(window.__dmT);
+    const first = el.querySelector('.cmi'); if (first) first.focus({ preventScroll: true });
+    el.querySelectorAll('.cmi').forEach(bt => bt.onclick = e => { e.stopPropagation(); const it = items[+bt.dataset.n]; try { it.fn && it.fn(); } finally { hideMenu(); } });
+  }
+  function showMenu(btn, a) {
     const isl = $('#island'); if (!isl) return;
     const n = a[5].length, title = a[8] || a[0];
-    const items = [['launch', a[4] ? `<img src="${a[4]}" alt="">` : `<span class="ai sm">${escH(a[1])}</span>`, title, 'first'], ['pin', a[7] ? ICM.unpin : PIN, a[7] ? 'Unpin from taskbar' : 'Pin to taskbar']];
-    if (n) items.push(['end', ICM.end, 'End task'], ['close', ICM.close, n > 1 ? 'Close all windows' : 'Close window']);
-    const el = document.createElement('div'); el.className = 'cmenu'; el.setAttribute('role', 'menu');
-    el.innerHTML = items.map(([k, ic, label, cls]) => `<button class="cmi ${cls || ''}" data-k="${k}" role="menuitem"><span class="ci">${ic}</span><span>${escH(label)}</span></button>`).join('');
-    isl.appendChild(el); cm = el;
-    const ir = isl.getBoundingClientRect(), br = btn.getBoundingClientRect();
-    el.style.left = Math.max(8, Math.min(br.left + br.width / 2 - el.offsetWidth / 2 - ir.left, ir.width - el.offsetWidth - 8)) + 'px';
-    el.style.top = Math.max(8, br.top - ir.top - el.offsetHeight - 10) + 'px';
-    requestAnimationFrame(() => el.classList.add('in'));
-    el.querySelector('.cmi').focus({ preventScroll: true });
-    el.querySelectorAll('.cmi').forEach(it => it.onclick = async e => {
-      e.stopPropagation(); hideMenu();
-      const k = it.dataset.k;
-      if (k === 'launch') { await sys.tbLaunch(a[0]); setTimeout(pollApps, 1500); setTimeout(pollApps, 4000); }
-      else if (k === 'pin') { const ok = await sys.tbPin(a[0], !a[7]); if (!ok && !a[7]) toast('Could not pin ' + title); pollApps(); }
-      else if (k === 'end') { await sys.tbEnd(a[0]); setTimeout(pollApps, 800); }
-      else if (k === 'close') { await sys.tbCloseAll(a[0]); setTimeout(pollApps, 800); }
-    });
+    const items = [
+      { ic: a[4] ? `<img src="${a[4]}" alt="">` : `<span class="ai sm">${escH(a[1])}</span>`, label: title, cls: 'first', fn: async () => { await sys.tbLaunch(a[0]); setTimeout(pollApps, 1500); setTimeout(pollApps, 4000); } },
+      { ic: a[7] ? ICM.unpin : PIN, label: a[7] ? 'Unpin from taskbar' : 'Pin to taskbar', fn: async () => { const ok = await sys.tbPin(a[0], !a[7]); if (!ok && !a[7]) toast('Could not pin ' + title); pollApps(); } }];
+    if (n) items.push({ ic: ICM.end, label: 'End task', fn: async () => { await sys.tbEnd(a[0]); setTimeout(pollApps, 800); } }, { ic: ICM.close, label: n > 1 ? 'Close all windows' : 'Close window', fn: async () => { await sys.tbCloseAll(a[0]); setTimeout(pollApps, 800); } });
+    popMenu(items, btn.getBoundingClientRect(), isl, false);
   }
   document.addEventListener('mousedown', e => { if (cm && !e.target.closest('.cmenu')) hideMenu(); }, true);
   document.addEventListener('keydown', e => {
@@ -552,4 +631,41 @@
     markFlash();
     if (S.flash.size) { await pollApps(); markFlash(); }
   });
+
+  // ---- Right-click the closed tab: desktop and system shortcuts ----
+  const ICD = {
+    desk: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg>',
+    search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>',
+    folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    tm: '<svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg>',
+    pen: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/></svg>',
+    redo: '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg>'
+  };
+  dockEl.addEventListener('contextmenu', async e => {
+    e.preventDefault(); if (document.body.classList.contains('open')) return;
+    mode = 'menu'; shapeOk = false; await sys.setShape([]); ig = null; setIg(false);
+    popMenu([
+      { ic: ICD.desk, label: 'Show desktop', fn: () => sys.toggleDesktop() },
+      { ic: ICD.search, label: 'Search', kb: 'Win', fn: () => openP('Search') },
+      { ic: ICD.folder, label: 'File Explorer', fn: () => sys.launch('File Explorer') },
+      { ic: ICD.tm, label: 'Task Manager', kb: 'Ctrl+Shift+Esc', fn: () => sys.launch('Task Manager') },
+      '-',
+      { ic: ICD.pen, label: 'Customize Control Centre', fn: () => openP('Themes') },
+      { ic: ICD.redo, label: 'Restart Control Centre', fn: () => sys.relaunch() }
+    ], dockEl.getBoundingClientRect(), document.body, true, () => { if (!document.body.classList.contains('open') && mode === 'menu') closedMode(); });
+  });
+  window.addEventListener('blur', () => { if (mode === 'menu') hideMenu(); });
+
+  // ---- Choose which display the panel lives on (only shown with more than one display) ----
+  const _Th = R.Themes;
+  R.Themes = async v => {
+    _Th(v);
+    const ds = await sys.displays(); if (S.tab !== 'Themes' || !ds || ds.length < 2) return;
+    const cur = TH.disp || 'primary', pc = v.querySelector('[data-edge]'); if (!pc) return;
+    const card = document.createElement('div'); card.className = 'card'; card.style.marginTop = '8px';
+    card.innerHTML = `<span class="sec">Display</span><div class="row" style="gap:6px;flex-wrap:wrap"><button class="chip ${cur === 'primary' ? 'act' : ''}" data-ds="primary">Main display</button>${ds.map(d => `<button class="chip ${cur === d.id ? 'act' : ''}" data-ds="${escH(d.id)}" title="${d.w} x ${d.h}">${escH(d.label)}${d.primary ? ' (main)' : ''}</button>`).join('')}</div>`;
+    pc.closest('.card').after(card);
+    card.querySelectorAll('[data-ds]').forEach(bt => bt.onclick = () => { TH.disp = bt.dataset.ds; applyTheme(); R.Themes(v); });
+    SZ.Themes = [720, 640]; size();
+  };
 })();

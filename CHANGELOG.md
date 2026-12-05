@@ -2,6 +2,28 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.5.0
+
+Groundwork for running Control Centre as your Windows shell.
+
+### Added
+- Window previews for every running app, not only apps with several windows. Once one preview is open, moving across the taskbar switches previews quickly.
+- Drag taskbar icons left or right to rearrange them, like Windows. The order is remembered, including for pinned apps. Dragging an icon no longer opens the Shelf.
+- Middle-click or Shift+click a taskbar icon to open a new window of that app.
+- Right-click the closed tab for Show desktop, Search, File Explorer, Task Manager, Customize and Restart Control Centre.
+- Show desktop: minimizes every window, and choosing it again brings them all back. Also in the tray menu. It does not depend on File Explorer, so it will keep working in shell mode.
+- Search:
+  - Arrow keys move through results and Enter opens the highlighted one.
+  - Built-in calculator: type a sum like `12*4.5+3` to see the answer, and press Enter to copy it.
+  - Type a folder or file path (`C:\Games`, `%appdata%`, `~\Downloads`) to open it, or a website address to go to it.
+  - "Run" any command, like the Windows Run box (`cmd`, `notepad`, `control`).
+- Multiple monitors: choose which display the panel lives on, under the pen icon (only shown when you have more than one display). The panel follows if displays are added, removed or rearranged.
+- Safety nets before shell mode:
+  - Ctrl+Alt+Shift+E opens File Explorer from anywhere.
+  - Ctrl+Alt+Shift+R restarts Control Centre from anywhere.
+  - If the panel ever crashes it reloads itself, and unexpected errors are logged instead of closing the app.
+  - The tray menu adds Show desktop, File Explorer, Task Manager and Restart Control Centre.
+
 ## 0.4.5
 
 ### Added
