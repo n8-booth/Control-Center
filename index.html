@@ -263,6 +263,15 @@ body.open .island{visibility:visible}
 .ta.flash::after{background:#f7a541;width:16px;margin-left:-8px}
 @keyframes taflash{0%,100%{background:color-mix(in srgb,#f7a541 32%,transparent)}50%{background:color-mix(in srgb,#f7a541 70%,transparent)}}
 .tbslot .tb{margin-top:16px}
+
+.cmenu{position:absolute;z-index:25;min-width:230px;padding:5px;border-radius:12px;background:var(--ink2);border:1px solid var(--line);box-shadow:0 16px 40px rgba(0,0,0,.5);opacity:0;transform:translateY(6px) scale(.97);transform-origin:bottom center;transition:opacity .15s,transform .2s cubic-bezier(.2,1.3,.4,1)}
+.cmenu.in{opacity:1;transform:none}
+.cmi{display:flex;align-items:center;gap:12px;width:100%;border:0;background:none;color:var(--text);font:400 13px Rubik,system-ui,'Segoe UI',sans-serif;padding:8px 10px;border-radius:8px;cursor:pointer;text-align:left;transition:background-color .15s}
+.cmi:hover,.cmi:focus-visible{background:var(--ink3);outline:none}.cmi.first{font-weight:500}.cmi.first+.cmi{margin-top:3px}
+.cmi .ci{width:18px;height:18px;display:grid;place-items:center;flex:none}.cmi .ci img{width:18px;height:18px;object-fit:contain}
+.cmi .ci svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.ai.sm{width:18px;height:18px;border-radius:5px;font-size:10px}
+.ta.idle::after{display:none}
 </style>
 </head>
 <body>

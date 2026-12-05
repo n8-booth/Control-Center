@@ -139,19 +139,23 @@ const VK = { playpause: 179, next: 176, prev: 177 };
 ipcMain.handle('media', (e, k) => VK[k] ? hostCall({ op: 'mediaKey', key: VK[k] }) : null);
 
 const iconCache = new Map();
-let knownH = new Set();
+let knownH = new Set(), lastGroups = new Map();
 ipcMain.handle('apps', async () => {
   const r = await hostCall({ op: 'wins', self: process.pid });
   const list = (r && !r.error && r.data) || [], fg = r && r.fg, by = new Map();
   for (const w of [].concat(list)) {
     let g = by.get(w.name);
-    if (!g) { g = { pid: w.id, name: w.name, path: w.path, st: w.st || 0, wins: [] }; by.set(w.name, g); }
-    g.wins.push({ h: w.h, t: w.t || '', m: !!w.m });
+    if (!g) { g = { pid: w.id, name: w.name, desc: w.desc || '', path: w.path, st: w.st || 0, wins: [] }; by.set(w.name, g); }
+    g.wins.push({ h: w.h, t: w.t || '', m: !!w.m, p: w.id });
   }
-  const res = [...by.values()].sort((a, b) => a.st - b.st).slice(0, 14);
+  lastGroups = by;
+  const pins = lstate.tb || [], out = [];
+  for (const pin of pins) { const g = by.get(pin.name); out.push(g ? { ...g, pinned: true } : { pid: 0, name: pin.name, desc: pin.desc || '', path: pin.path, st: 0, wins: [], pinned: true }); }
+  for (const g of [...by.values()].sort((a, b) => a.st - b.st)) if (!pins.some(pn => pn.name === g.name)) out.push(g);
+  const res = out.slice(0, 20);
   knownH = new Set(res.flatMap(g => g.wins.map(w => w.h)));
   for (const g of res) g.icon = await iconFor(g.path);
-  return res.map(g => ({ pid: g.pid, name: g.name, icon: g.icon, wins: g.wins, active: !!fg && g.wins.some(w => w.h === fg) }));
+  return res.map(g => ({ pid: g.pid, name: g.name, desc: g.desc, icon: g.icon, wins: g.wins.map(w => ({ h: w.h, t: w.t, m: w.m })), active: !!fg && g.wins.some(w => w.h === fg), pinned: !!g.pinned }));
 });
 
 ipcMain.handle('nowplaying', async (e, have) => unwrap(await hostCall({ op: 'media', have: String(have || '') })));
@@ -573,4 +577,43 @@ ipcMain.handle('win:thumbs', async (e, hs) => {
   if (need.length) { const r = await hostCall({ op: 'thumbs', hs: need }, 8000); for (const x of [].concat((r && !r.error && r.data) || [])) thumbC.set(+x.h, { t: now, img: x.img }); }
   for (const [k, v] of thumbC) if (now - v.t > 60000) thumbC.delete(k);
   return all.map(h => ({ h, img: (thumbC.get(h) || {}).img || null }));
+});
+
+
+// ---- Taskbar right-click menu: open a new window, pin, end task, close windows ----
+async function aumidForExe(p) {
+  const lp = String(p || '').toLowerCase();
+  const c = (await ensurePkgRoots()).filter(x => lp.startsWith(x.root.toLowerCase() + '\\')).sort((a, b) => b.root.length - a.root.length)[0];
+  if (!c) return null;
+  const man = readManifest(c.root); if (!man) return null;
+  const rel = lp.slice(c.root.length + 1), blocks = appBlocks(man);
+  const blk = blocks.find(x => x.exe.toLowerCase().replace(/\//g, '\\') === rel) || blocks[0]; if (!blk) return null;
+  const parts = c.full.split('_'); if (parts.length < 2) return null;
+  return parts[0] + '_' + parts[parts.length - 1] + '!' + blk.id;
+}
+async function launchTarget(exe, aumid) {
+  if (!aumid && exe && /\\(WindowsApps|SystemApps)\\/i.test(exe)) aumid = await aumidForExe(exe);
+  if (aumid) { spawn('explorer.exe', ['shell:AppsFolder\\' + aumid], { detached: true, stdio: 'ignore' }).unref(); return true; }
+  if (exe && fs.existsSync(exe)) { const err = await shell.openPath(exe); if (err) log('launch ' + exe + ': ' + err); return !err; }
+  return false;
+}
+ipcMain.handle('tb:launch', async (e, name) => {
+  const g = lastGroups.get(name), pin = (lstate.tb || []).find(p => p.name === name);
+  return launchTarget((g && g.path) || (pin && pin.path), pin && pin.aumid);
+});
+ipcMain.handle('tb:pin', async (e, name, on) => {
+  lstate.tb = (lstate.tb || []).filter(p => p.name !== name);
+  if (on) {
+    const g = lastGroups.get(name); if (!g || !g.path) { saveState(); return false; }
+    const aumid = /\\(WindowsApps|SystemApps)\\/i.test(g.path) ? await aumidForExe(g.path) : null;
+    lstate.tb.push({ name, path: g.path, desc: g.desc || '', aumid });
+  }
+  saveState(); return true;
+});
+ipcMain.handle('tb:closeAll', async (e, name) => { const g = lastGroups.get(name); if (!g) return; for (const w of g.wins) await hostCall({ op: 'closeWin', h: w.h }); });
+ipcMain.handle('tb:end', async (e, name) => {
+  const g = lastGroups.get(name); if (!g) return;
+  if (/^explorer$/i.test(name)) { for (const w of g.wins) await hostCall({ op: 'closeWin', h: w.h }); return; } // never kill the Windows shell
+  const pids = [...new Set(g.wins.map(w => w.p))].filter(p => p && p !== process.pid);
+  for (const p of pids) execFile('taskkill.exe', ['/PID', String(p), '/T', '/F'], { windowsHide: true }, err => { if (err) log('end task ' + name + ': ' + err.message); });
 });

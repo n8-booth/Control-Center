@@ -2,6 +2,17 @@
 
 All notable changes to Control Centre. Newest first. Each version below can be pasted straight into its GitHub release notes.
 
+## 0.4.5
+
+### Added
+- Right-click menu on taskbar icons, like Windows:
+  - The app's name opens a new window of it (or brings it up, for apps that only allow one).
+  - Pin to taskbar / Unpin from taskbar. Pinned apps stay on the taskbar when they aren't running (without the dot underneath), and clicking one launches it.
+  - End task closes the app immediately, including its helper processes. For File Explorer it closes its windows instead, so it can't take down the Windows shell.
+  - Close window (or Close all windows when there are several).
+- The menu works with the arrow keys and Esc, and closes when you click anywhere else.
+- Taskbar tooltips and the menu show the app's proper name (for example "Google Chrome" instead of "chrome").
+
 ## 0.4.4
 
 ### Fixed

@@ -104,8 +104,8 @@
   let appSig = '';
   async function pollApps() {
     const a = await sys.apps(); if (!a) return;
-    const run = a.slice(0, 14).map(x => [x.name, (x.name[0] || '?').toUpperCase(), pal[x.pid % pal.length], x.pid, x.icon, x.wins || [], !!x.active]);
-    const sig = run.map(r => r[0] + ':' + r[5].map(w => w.h + (w.m ? 'm' : '')).join(',') + (r[6] ? '*' : '') + (r[4] ? 'i' : '')).join('|');
+    const run = a.slice(0, 20).map(x => [x.name, ((x.desc || x.name)[0] || '?').toUpperCase(), pal[(x.pid || x.name.length) % pal.length], x.pid, x.icon, x.wins || [], !!x.active, !!x.pinned, x.desc || '']);
+    const sig = run.map(r => r[0] + ':' + r[5].map(w => w.h + (w.m ? 'm' : '')).join(',') + (r[6] ? '*' : '') + (r[7] ? 'p' : '') + (r[4] ? 'i' : '')).join('|');
     S.run = run;
     if (sig === appSig) return;
     appSig = sig;
@@ -395,7 +395,7 @@
   }
   let clearT = 0;
   function stopPolls() {
-    clearInterval(tOpen); tOpen = null; clearInterval(R.Stats.t); hidePrev();
+    clearInterval(tOpen); tOpen = null; clearInterval(R.Stats.t); hidePrev(); hideMenu();
     S.kbMouse = false; if (S.kb) { S.kb = false; if (document.hasFocus()) sys.restoreFocus(); }
     clearTimeout(clearT); clearT = setTimeout(() => { if (!isOpen()) { const v = $('#view'); if (v) v.innerHTML = ''; } }, 900);
   }
@@ -456,14 +456,15 @@
   function bindTb(v) {
     v.querySelectorAll('.ta').forEach(btn => {
       const a = S.run[+btn.dataset.i]; if (!a) return;
-      btn.onclick = e => { e.stopPropagation(); hidePrev(); sys.activate(a[5].map(w => w.h)).then(() => setTimeout(pollApps, 400)); };
+      btn.onclick = e => { e.stopPropagation(); hidePrev(); hideMenu(); if (!a[5].length) { sys.tbLaunch(a[0]).then(() => { setTimeout(pollApps, 1500); setTimeout(pollApps, 4000); }); return; } sys.activate(a[5].map(w => w.h)).then(() => setTimeout(pollApps, 400)); };
+      btn.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); showMenu(btn, a); };
       btn.onmouseenter = () => { clearTimeout(pvHide); clearTimeout(pvT); if (a[5].length > 1) { if (pvFor !== a[0]) pvT = setTimeout(() => showPrev(btn, a), 350); } else if (pv) schedHide(); };
       btn.onmouseleave = () => { clearTimeout(pvT); if (pv) schedHide(); };
     });
   }
   function paintTb() {
     const v = $('#view'); if (!v || (S.tab !== 'Controls' && S.tab !== 'Search')) return;
-    const html = S.run.length ? `<div class="tb">${S.run.map((a, i) => `<button class="ta ${a[6] ? 'on' : ''} ${a[5].length > 1 ? 'multi' : ''} ${isFlash(a) ? 'flash' : ''}" data-i="${i}" title="${escH(a[5].length === 1 && a[5][0].t ? a[5][0].t : a[0])}" aria-label="${escH(a[0])}"><span style="background:${a[4] ? 'transparent' : a[2]}">${a[4] ? `<img src="${a[4]}" alt="">` : escH(a[1])}</span></button>`).join('')}</div>` : '';
+    const html = S.run.length ? `<div class="tb">${S.run.map((a, i) => `<button class="ta ${a[6] ? 'on' : ''} ${a[5].length > 1 ? 'multi' : ''} ${isFlash(a) ? 'flash' : ''} ${a[5].length ? '' : 'idle'}" data-i="${i}" title="${escH(a[5].length === 1 && a[5][0].t ? a[5][0].t : (a[8] || a[0]))}" aria-label="${escH(a[0])}"><span style="background:${a[4] ? 'transparent' : a[2]}">${a[4] ? `<img src="${a[4]}" alt="">` : escH(a[1])}</span></button>`).join('')}</div>` : '';
     const old = v.querySelector('.tb');
     if (old) { if (html) old.outerHTML = html; else old.remove(); }
     else if (html) { const slot = v.querySelector('.tbslot'), md = v.querySelector('.media'); if (slot) slot.insertAdjacentHTML('beforeend', html); else if (md) md.insertAdjacentHTML('afterend', html); }
@@ -478,7 +479,45 @@
     if (bs) { bs.addEventListener('pointerdown', () => setTimeout(pushBr, 0)); bs.addEventListener('pointermove', e => { if (e.buttons) pushBr(); }); }
   };
   const _render = render;
-  render = function () { hidePrev(); return _render.apply(this, arguments); };
+  render = function () { hidePrev(); hideMenu(); return _render.apply(this, arguments); };
+
+  // ---- Right-click menu on taskbar icons (like Windows) ----
+  const ICM = {
+    end: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/></svg>',
+    close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    unpin: '<svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7M4 4l16 16"/></svg>'
+  };
+  let cm = null;
+  function hideMenu() { if (cm) { const c = cm; cm = null; c.classList.remove('in'); setTimeout(() => c.remove(), 150); } }
+  function showMenu(btn, a) {
+    hidePrev(); hideMenu();
+    const isl = $('#island'); if (!isl) return;
+    const n = a[5].length, title = a[8] || a[0];
+    const items = [['launch', a[4] ? `<img src="${a[4]}" alt="">` : `<span class="ai sm">${escH(a[1])}</span>`, title, 'first'], ['pin', a[7] ? ICM.unpin : PIN, a[7] ? 'Unpin from taskbar' : 'Pin to taskbar']];
+    if (n) items.push(['end', ICM.end, 'End task'], ['close', ICM.close, n > 1 ? 'Close all windows' : 'Close window']);
+    const el = document.createElement('div'); el.className = 'cmenu'; el.setAttribute('role', 'menu');
+    el.innerHTML = items.map(([k, ic, label, cls]) => `<button class="cmi ${cls || ''}" data-k="${k}" role="menuitem"><span class="ci">${ic}</span><span>${escH(label)}</span></button>`).join('');
+    isl.appendChild(el); cm = el;
+    const ir = isl.getBoundingClientRect(), br = btn.getBoundingClientRect();
+    el.style.left = Math.max(8, Math.min(br.left + br.width / 2 - el.offsetWidth / 2 - ir.left, ir.width - el.offsetWidth - 8)) + 'px';
+    el.style.top = Math.max(8, br.top - ir.top - el.offsetHeight - 10) + 'px';
+    requestAnimationFrame(() => el.classList.add('in'));
+    el.querySelector('.cmi').focus({ preventScroll: true });
+    el.querySelectorAll('.cmi').forEach(it => it.onclick = async e => {
+      e.stopPropagation(); hideMenu();
+      const k = it.dataset.k;
+      if (k === 'launch') { await sys.tbLaunch(a[0]); setTimeout(pollApps, 1500); setTimeout(pollApps, 4000); }
+      else if (k === 'pin') { const ok = await sys.tbPin(a[0], !a[7]); if (!ok && !a[7]) toast('Could not pin ' + title); pollApps(); }
+      else if (k === 'end') { await sys.tbEnd(a[0]); setTimeout(pollApps, 800); }
+      else if (k === 'close') { await sys.tbCloseAll(a[0]); setTimeout(pollApps, 800); }
+    });
+  }
+  document.addEventListener('mousedown', e => { if (cm && !e.target.closest('.cmenu')) hideMenu(); }, true);
+  document.addEventListener('keydown', e => {
+    if (!cm) return;
+    if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); hideMenu(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const its = [...cm.querySelectorAll('.cmi')], i = its.indexOf(document.activeElement); its[(i + (e.key === 'ArrowDown' ? 1 : its.length - 1)) % its.length].focus(); }
+  }, true);
 
   // ---- Windows key: open straight to Search (or close) ----
   let kbAt = 0, lastWk = 0, refocused = false;

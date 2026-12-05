@@ -756,14 +756,15 @@ function Handle($r) {
           try {
             $q = [System.Diagnostics.Process]::GetProcessById($wp); $st = 0; try { $st = $q.StartTime.Ticks } catch { }
             $ep = [Spi]::ExePath($wp); if (-not $ep) { $ep = $null }
-            $info = @{ name = $q.ProcessName; path = $ep; st = $st }
+            $desc = $null; try { if ($ep) { $desc = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($ep).FileDescription } } catch { }
+            $info = @{ name = $q.ProcessName; path = $ep; st = $st; desc = $desc }
           } catch { }
           $script:pc[$wp] = $info
         }
         $i = $script:pc[$wp]
         if (-not $i -or $script:skipNames -contains $i.name) { continue }
         $t = ''; if ($f.Length -gt 3) { $t = $f[3] }
-        $l += @{ h = [long]$f[0]; id = $wp; name = $i.name; path = $i.path; st = $i.st; m = ($f[2] -eq '1'); t = $t }
+        $l += @{ h = [long]$f[0]; id = $wp; name = $i.name; path = $i.path; st = $i.st; desc = $i.desc; m = ($f[2] -eq '1'); t = $t }
       }
       foreach ($k in @($script:pc.Keys)) { if (-not $seen.ContainsKey($k)) { $script:pc.Remove($k) } }
       $fg = 0; if (-not $bgErr) { $fg = [Bg]::LastFg }; return @{ data = $l; fg = $fg }
